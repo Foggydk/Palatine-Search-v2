@@ -1,0 +1,293 @@
+"""palatine search — поиск сигналов спроса на Palatine Speech. Python 3.10+, стандартная библиотека."""
+import argparse
+import csv
+import html
+import io
+import json
+import os
+import re
+import sqlite3
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+from string import Template
+from pathlib import Path
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+MSK = timezone(timedelta(hours=3))
+TENDERS = "Закупки · СпросРадар"
+JOBS = "Вакансии · Хабр Карьера"
+PROJECTS = "Заказы · FL.ru"
+ISSUES = "Запросы функций · GitHub"
+SPEECH = re.compile(r"речев\w*\s+аналитик|транскри[пб]\w*|распознаван\w*\s+(?:русской\s+)?речи|расшифров\w*\s+(?:аудио|звонк|встреч|запис)|\bASR\b|speech.to.text|transcri(?:pt|b)", re.I)
+ACTION = re.compile(r"разрабат|разработ|настраив|улучша|дообуч|внедр|интегр|создава|пилот|тестир|оптимиз", re.I)
+DEMAND = re.compile(r"нуж[ен]|требуется|необходим|ищем|ищу|сделать|настроить|разработать|подключить|реализовать|внедрить", re.I)
+CONTEXT = re.compile(r"\bCRM\b|срм|телефон|звонк|встреч|голосов|совещани|диктофон|интервью|аудио", re.I)
+PROVIDER = re.compile(r"provider|alternative|self.host|on.prem|data residency|cost|privacy", re.I)
+ISSUE_DEMAND = re.compile(r"support|allow|add\b|would like|request|need\b|please|option", re.I)
+
+
+def fetch(url, params=None):
+    if params:
+        url += "?" + urlencode(params)
+    with urlopen(Request(url, headers={"User-Agent": "SpeechSignalsDemo/1.0"}), timeout=15) as r:
+        return r.read()
+
+
+def plain(raw):
+    raw = re.sub(r"<(?:/p|/li|br|/h[1-6])\b[^>]*>", "\n", raw or "", flags=re.I)
+    return html.unescape(re.sub(r"<[^>]{1,300}>", " ", raw))
+
+
+def excerpts(raw):
+    return [" ".join(s.split()) for s in re.split(r"[\n\r•]+|(?<=[.!?])\s+", plain(raw)) if s.strip()]
+
+
+def snippet(line, pattern):
+    match = pattern.search(line)
+    start = max(0, match.start()-85) if match else 0
+    return ("…" if start else "") + line[start:start+250] + ("…" if len(line)>start+250 else "")
+
+
+def iso_day(raw):
+    return (raw or "")[:10]
+
+
+def signal(key, org, title, url, published, evidence, assessment, next_step, money="", deadline=""):
+    if urlsplit(url).scheme not in {"https", "http"}:
+        raise ValueError("Некорректная ссылка в ответе источника")
+    return dict(key=key, org=org or "Организация не указана", title=title, url=url, published=published,
+                evidence=evidence, assessment=assessment, next_step=next_step, money=money, deadline=deadline)
+
+
+def tender_search(run):
+    for query in ("речевой аналитики", "распознавания речи", "автоматизированной обработке вызовов", "транскрибация"):
+        params = dict(q=query, state="all", published_from=run["since"], limit=20)
+        for page in range(2):
+            data = json.loads(fetch("https://sprosradar.ru/api/tenders", params))
+            if data.get("freshness", {}).get("snapshot_stale"):
+                run["notes"].add("Источник отмечает устаревший срез")
+            for row in data["results"]:
+                key = str(row["purchase_number"])
+                run["seen"].add(key)
+                state = row["currentness"]["state"]
+                if state not in {"open", "unknown"} or row["currentness"].get("phase") != "invitation":
+                    continue
+                due = row.get("application_deadline") or ""
+                if state == "unknown" and (not due or iso_day(due) < run["today"]):
+                    continue
+                title = row["title"]
+                positions = [(p.get("name") or "", p.get("sum")) for p in (row.get("purchase_objects") or [])]
+                found = next(((s, v) for s,v in positions if SPEECH.search(s)), None)
+                if not found and not SPEECH.search(title):
+                    continue
+                line, amount = found or (title, None)
+                currency = row.get("currency") or ""
+                value = f"Вся закупка: {row['price']} {currency}" if row.get("price") else ""
+                if amount:
+                    value += f". Позиция: {amount} {currency}"
+                step = "Сверить ТЗ с возможностями Speech API и выяснить, нужен ли интегратор."
+                if "сопровожд" in title.lower():
+                    step = "Сопровождение действующей системы. Проверить, допускается ли замена компонента."
+                grade = "Явная потребность" if state=="open" else "Уточнить статус процедуры"
+                yield signal(key,row.get("customer_name"),title,row.get("sprosradar_url") or row["canonical_url"],
+                             iso_day(row.get("source_published_at")),snippet(line,SPEECH),grade,step,value,due)
+            cursor = data.get("next_cursor")
+            if not cursor:
+                break
+            if page == 1:
+                run["notes"].add("Достигнут предел 40 результатов на запрос")
+            params["cursor"] = cursor
+
+
+class JobParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.active = False
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            self.active = dict(attrs).get("type") == "application/ld+json"
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.active = False
+
+    def handle_data(self, data):
+        if self.active:
+            self.parts.append(data)
+
+
+def rss(url, params=None):
+    channel = ET.fromstring(fetch(url,params)).find("channel")
+    if channel is None:
+        raise ValueError("В ответе нет канала RSS")
+    return channel.findall("item")
+
+
+def job_search(run):
+    for query in ("ASR", "речевая аналитика"):
+        items = rss("https://career.habr.com/vacancies/rss", {"q":query, "per_page":25, "page":1})
+        if len(items)>=25:
+            run["notes"].add("Проверена первая страница каждой выдачи")
+        for item in items:
+            key, url = item.findtext("guid"), item.findtext("link")
+            if key in run["seen"]:
+                continue
+            run["seen"].add(key)
+            if urlsplit(url).hostname != "career.habr.com":
+                continue
+            try:
+                parser = JobParser()
+                parser.feed(fetch(url).decode("utf-8"))
+                docs = [json.loads(p) for p in parser.parts]
+                job = next(d for d in docs if isinstance(d,dict) and d.get("@type")=="JobPosting")
+                if (job.get("validThrough") and iso_day(job["validThrough"]) < run["today"]):
+                    continue
+                if iso_day(job["datePosted"]) < run["since"]:
+                    continue
+                lines = excerpts(job["description"])
+                found = next((s for s in lines if SPEECH.search(s) and ACTION.search(s)
+                              and not re.search(r"^(мы |опыт |навыки|практический опыт|требован)|различные AI-модели",s,re.I)),None)
+                if found:
+                    yield signal(key,item.findtext("author"),job["title"],url,iso_day(job["datePosted"]),
+                                 snippet(found,SPEECH),"Косвенный спрос","Проверить продукт команды и готовность сравнить внешний Speech API с собственной разработкой.")
+            except Exception as exc:
+                run["notes"].add(f"Не прочитана вакансия {key} ({type(exc).__name__})")
+
+
+def freelance_search(run):
+    for item in rss("https://www.fl.ru/rss/all.xml"):
+        url = item.findtext("link")
+        key = item.findtext("guid") or url
+        run["seen"].add(key)
+        title = item.findtext("title") or ""
+        if urlsplit(url).hostname not in {"fl.ru","www.fl.ru"} or not urlsplit(url).path.startswith("/projects/"):
+            continue
+        body = " ".join(excerpts(item.findtext("description")))
+        content = title + ". " + body
+        day = parsedate_to_datetime(item.findtext("pubDate")).date().isoformat()
+        if day>=run["since"] and SPEECH.search(content) and DEMAND.search(content) and CONTEXT.search(content):
+            yield signal(key,None,title,url,day,snippet(content,SPEECH),"Запрос исполнителя",
+                         "Уточнить, повторяется ли задача, кто заказчик и каков объём записей. Доступность заказа сверить в карточке.")
+
+
+def issue_search(run):
+    query = "is:issue is:open repo:chatwoot/chatwoot repo:zammad/zammad repo:RocketChat/Rocket.Chat transcription in:title updated:>=" + run["github_since"]
+    data = json.loads(fetch("https://api.github.com/search/issues", {"q":query,"per_page":50,"sort":"updated"}))
+    if data["total_count"]>50 or data.get("incomplete_results"):
+        run["notes"].add("Выдача GitHub неполная")
+    for row in data["items"]:
+        key = str(row["id"])
+        run["seen"].add(key)
+        title = row["title"]
+        lines = excerpts(row.get("body") or "")
+        found = next((s for s in lines if PROVIDER.search(s) and SPEECH.search(s) and ISSUE_DEMAND.search(s)),None)
+        if found and SPEECH.search(title):
+            repo = row["repository_url"].split("/repos/")[-1]
+            yield signal(key, "Пользователь "+repo,title,row["html_url"],iso_day(row["created_at"]),
+                         snippet(found,PROVIDER),"Запрос функции","Выяснить, у каких внедренцев есть такой запрос. Бюджет и позиция владельца продукта неизвестны.")
+
+
+def atomic(path, content, encoding):
+    with tempfile.NamedTemporaryFile("w",encoding=encoding,newline="",dir=path.parent,delete=False) as file:
+        temp = Path(file.name)
+        file.write(content)
+    os.replace(temp,path)
+
+
+def report(folder, stamp, stats, rows):
+    esc = lambda v: html.escape(str(v or ""),quote=True)
+    headers = {"source":"Источник","org":"Организация или автор запроса","title":"Публикация","published":"Дата",
+               "evidence":"Признак в источнике","assessment":"Оценка","next_step":"Что проверить","money":"Сумма по источнику",
+               "deadline":"Срок по источнику","url":"Ссылка","first":"Впервые обнаружено (МСК)"}
+    out = io.StringIO()
+    writer=csv.writer(out,delimiter=";")
+    writer.writerow(headers.values())
+    for r in rows:
+        values = [str(r.get(k) or "") for k in headers]
+        writer.writerow(["'"+v if v.lstrip().startswith(("=","+","-","@")) else v for v in values])
+    atomic(folder/"signals.csv",out.getvalue(),"utf-8-sig")
+    publications = []
+    for row in rows:
+        item = {key: esc(value) for key, value in row.items()}
+        extra = "".join(
+            f'<p class="detail"><b>{label}</b> {item[key]}</p>'
+            for key, label in (("money", "Сумма"), ("deadline", "Срок по источнику"))
+            if item.get(key)
+        )
+        publications.append(f"""
+            <article><div class="meta"><span>{item['source']}</span><time>{item['published']}</time></div>
+            <h3><a href="{item['url']}">{item['title']}</a></h3><p class="org">{item['org']}</p>
+            <details><summary>{item['assessment']} · Подробнее</summary>
+            <blockquote>{item['evidence']}</blockquote><p class="detail"><b>Что проверить.</b> {item['next_step']}</p>
+            {extra}</details></article>""")
+    sources = []
+    for source, scanned, matches, new, status in stats:
+        sources.append(f"""
+            <div class="source"><div class="source-name">{esc(source)}</div>
+            <p>Просмотрено {scanned} · Совпадений {matches} · Новых {new}</p>
+            <p>{esc(status)}</p></div>""")
+    template = Template(Path(__file__).with_name("report-template.html").read_text(encoding="utf-8"))
+    page = template.substitute(
+        stamp=esc(stamp), scanned=sum(s[1] for s in stats), matches=len(rows),
+        fresh=sum(s[3] for s in stats), sources="".join(sources),
+        publications="".join(publications) or '<p class="empty">В доступной выдаче совпадений нет.</p>',
+    )
+    atomic(folder/"report.html", page, "utf-8")
+
+
+def scan(folder):
+    folder.mkdir(parents=True,exist_ok=True)
+    now=datetime.now(MSK)
+    stamp=now.isoformat(timespec="seconds")
+    with closing(sqlite3.connect(folder/"history.sqlite", timeout=60)) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS signals(source TEXT, key TEXT, first TEXT, last TEXT, data TEXT, PRIMARY KEY(source,key))")
+        stats, rows = [], []
+        for source, fetcher in [(TENDERS,tender_search),(JOBS,job_search),(PROJECTS,freelance_search),(ISSUES,issue_search)]:
+            run=dict(today=now.date().isoformat(),since=(now.date()-timedelta(days=30)).isoformat(),
+                     github_since=(now.date()-timedelta(days=90)).isoformat(),notes=set(),seen=set())
+            found = {}
+            try:
+                for item in fetcher(run):
+                    found[item["key"]]=item
+            except Exception as exc:
+                run["notes"].add("Сбор прерван: "+str(exc))
+            new = 0
+            with db:
+                for key,item in found.items():
+                    item["source"] = source
+                    saved=json.dumps(item,ensure_ascii=False)
+                    added=db.execute("INSERT OR IGNORE INTO signals VALUES(?,?,?,?,?)",(source,key,stamp,stamp,saved)).rowcount
+                    new+=added
+                    if not added:
+                        db.execute("UPDATE signals SET last=?,data=? WHERE source=? AND key=?",(stamp,saved,source,key))
+                    item["first"]=db.execute("SELECT first FROM signals WHERE source=? AND key=?",(source,key)).fetchone()[0]
+                    rows.append(item)
+            status=" / ".join(sorted(run["notes"])) or "Проверено."
+            stats.append((source,len(run["seen"]),len(found),new,status))
+            print(source, f"просмотрено {len(run['seen'])}, совпадений {len(found)}, новых {new}.",status,flush=True)
+        priority = {"Явная потребность":0,"Уточнить статус процедуры":1,"Запрос исполнителя":2,"Косвенный спрос":3,"Запрос функции":4}
+        rows.sort(key=lambda r: (priority[r["assessment"]],r["deadline"] or "9999",r["org"]))
+        report(folder,now.strftime("%d.%m.%Y %H:%M"),stats,rows)
+    return stats
+
+
+if __name__=="__main__":
+    cli=argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--out",type=Path,default=Path(__file__).resolve().parent/"results")
+    cli.add_argument("--every-hours",type=float,help="Повторять проверку, пока программа запущена (минимум 1 час)")
+    args=cli.parse_args()
+    if args.every_hours is not None and not 1<=args.every_hours<=8760:
+        cli.error("--every-hours: от 1 до 8760")
+    while True:
+        scan(args.out)
+        if args.every_hours is None:
+            break
+        time.sleep(args.every_hours*3600)
