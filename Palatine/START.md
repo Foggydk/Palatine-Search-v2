@@ -1,13 +1,17 @@
-# palatine search на Firebase Spark
+# Автообновление Palatine Search
 
-Сайт и готовый CSV хранятся на Firebase Hosting. По кнопке владелец запускает Python на стандартном Linux runner GitHub Actions. Компьютер после запуска можно выключить. Новая версия публикуется по прежнему адресу. Бесплатные квоты Hosting и Actions ограничены. Оставьте Firebase на Spark, GitHub Free без платёжного метода и платных runners. По исчерпании квоты обновления могут приостановиться. Один запуск ограничен 12 минутами.
+Сайт размещён на Firebase Hosting. GitHub Actions запускает сборщик по расписанию каждые шесть часов, сохраняет историю сигналов и публикует свежий отчёт. Воркер работает независимо от компьютера. Полный сбой источников не заменяет прежнюю опубликованную версию.
 
-## Первое подключение
+## Однократная настройка
 
-1. Создайте проект Firebase на плане Spark и пустой приватный репозиторий GitHub. Загрузите содержимое архива в корень репозитория, включая .github/workflows/refresh.yml. При загрузке через Git проще использовать GitHub Desktop. Основная ветка должна разрешать запись истории для github-actions[bot].
-2. Настройте официальную интеграцию Firebase Hosting с репозиторием. В папке проекта на компьютере с Firebase CLI выполните firebase login, затем firebase init hosting:github --project YOUR_PROJECT_ID. Выберите репозиторий. При вопросах об автоматической сборке и публикации при слиянии ответьте No. CLI создаёт сервисный аккаунт Hosting и секрет в GitHub. Скопируйте ИМЯ секрета из Settings → Secrets and variables → Actions (например FIREBASE_SERVICE_ACCOUNT_MY_PROJECT). В .github/workflows/refresh.yml замените FIREBASE_SERVICE_ACCOUNT на фактическое имя. Сам ключ копировать не нужно. Сгенерированные CLI дополнительные workflow для pull request добавлять в репозиторий не требуется.
-3. В Settings → Secrets and variables → Actions → Variables создайте переменную FIREBASE_PROJECT_ID со значением Project ID. Сохраните изменения workflow в основной ветке. Если политика репозитория ограничивает запись GITHUB_TOKEN, разрешите запись в Settings → Actions → General → Workflow permissions для сохранения истории.
-4. Для первой публикации откройте Actions → palatine search → Run workflow, выберите основную ветку и запустите. После успешного запуска откройте https://YOUR_PROJECT_ID.web.app. Начальный demo/report.html предназначен для локального просмотра. Кнопка появляется в отчёте, опубликованном через workflow.
-5. Для запуска с сайта создайте в GitHub Settings → Developer settings → Personal access tokens → Fine-grained tokens токен с ограниченным сроком действия. Выберите только свой репозиторий и разрешение Repository permissions → Actions: Read and write. Нажмите «Обновить данные» на своём сайте и введите токен. Он передаётся только api.github.com, хранится в памяти вкладки до перезагрузки. Никому его не отправляйте. Остальные посетители могут читать отчёт и скачивать CSV. Запуск из вкладки Actions доступен и без ввода токена на сайте.
+1. В корне репозитория должен лежать `.github/workflows/refresh.yml`. В нём настроены периодический и ручной запуски, а папка Firebase проекта указана как `Palatine`.
+2. Открой корень репозитория в терминале и выполни `firebase login`, затем `firebase init hosting:github --project palatine-search`. Укажи репозиторий `Foggydk/Palatine-Search-v2`. CLI создаст сервисный аккаунт для публикации и загрузит его ключ в секрет GitHub.
+3. В `.github/workflows/refresh.yml` укажи точное имя созданного секрета в поле `firebaseServiceAccount`. Сам ключ в файл не копируй.
+4. В GitHub открой Settings → Actions → General → Workflow permissions и разреши запись `GITHUB_TOKEN` в репозиторий. Это нужно для сохранения истории SQLite между запусками.
+5. Отправь workflow в основную ветку. После первого запуска проверь `https://palatine-search.web.app`. Расписание запускается каждые шесть часов по UTC.
 
-Новые данные публикуются после сканирования. При полном сбое источников сохраняется ранее опубликованная версия. Сведения о частичных ошибках отображаются в разделе «Источники». История первого облачного запуска начинается с пустой базы; последующие запуски читают её из .history/history.sqlite в приватном репозитории.
+## Ручной запуск
+
+Можно запустить workflow через GitHub Actions → «Обновление Palatine Search» → Run workflow. Кнопка «Обновить данные» на сайте запускает тот же workflow. Для кнопки нужен fine-grained GitHub token с правами Actions: Read and write для этого репозитория. Токен передаётся только GitHub и хранится в памяти вкладки до перезагрузки.
+
+История лежит в `Palatine/.history/history.sqlite`. Публичный отчёт и CSV лежат в `Palatine/public`.

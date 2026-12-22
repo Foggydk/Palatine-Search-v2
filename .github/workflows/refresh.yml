@@ -1,0 +1,53 @@
+name: Обновление Palatine Search
+run-name: Обновление ${{ inputs.request_id || 'по расписанию' }}
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Идентификатор ручного запуска из сайта
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: palatine-search-refresh-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  refresh-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Получить исходники
+        uses: actions/checkout@v4
+
+      - name: Установить Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Собрать новые сигналы
+        working-directory: Palatine
+        run: python publish_report.py
+
+      - name: Сохранить историю и отчёт в репозитории
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Palatine/.history/history.sqlite Palatine/public/index.html Palatine/public/signals.csv
+          if ! git diff --cached --quiet; then
+            git commit -m "Обновить сигналы Palatine Search"
+          fi
+
+      - name: Опубликовать на Firebase Hosting
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_PALATINE_SEARCH }}
+          projectId: palatine-search
+          channelId: live
+          entryPoint: Palatine
