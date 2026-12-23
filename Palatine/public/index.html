@@ -68,45 +68,30 @@ main.wrap{padding-block:36px 64px}.layout{display:grid;grid-template-columns:min
             <div class="source"><div class="source-name">Запросы функций · GitHub</div>
             <p>Просмотрено 2 · Совпадений 1 · Новых 1</p>
             <p>Проверено.</p></div></aside></main>
-<footer><div class="wrap">palatine search</div></footer><style>.actions{display:flex;flex-wrap:wrap;gap:8px}.actions button,dialog button{cursor:pointer;font:inherit;border:0}.actions button:disabled{opacity:.6}dialog{border:1px solid #d3ccd5;border-radius:12px;width:min(92vw,400px);font:inherit}dialog input{width:100%;margin:12px 0;padding:9px}dialog button{padding:7px 12px}.feedback{color:#e9d8e6;font-size:14px}.feedback:not(:empty){padding:10px 0}@media(max-width:600px){nav{flex-wrap:wrap;gap:8px;padding-block:12px}}</style>
-<dialog id="credentials"><form><label for="key">Токен GitHub для обновления отчёта</label><input id="key" type="password" required autocomplete="off"><button type="submit">Запустить</button> <button type="button" id="cancel">Отмена</button></form></dialog>
-<script>
-document.addEventListener('DOMContentLoaded',()=>{
- const get=id=>document.getElementById(id);
- const dialog=get('credentials'), button=get('refresh'), status=get('feedback');
- let token='';
- get('cancel').onclick=()=>dialog.close();
- dialog.onclose=()=>{get('key').value=''};
- button.onclick=()=>token ? refresh() : dialog.showModal();
- dialog.querySelector('form').onsubmit=e=>{e.preventDefault();token=get('key').value.trim();dialog.close();refresh()};
- async function refresh(){
-  button.disabled=true;
-  const say=text=>{status.textContent=text};
-  try{
-   const base='https://api.github.com/repos/'+document.body.dataset.repo+'/actions';
-   const headers={Authorization:'Bearer '+token,Accept:'application/vnd.github+json'};
-   const requestId=crypto.randomUUID();
-   const res=await fetch(base+'/workflows/refresh.yml/dispatches',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({ref:document.body.dataset.branch,inputs:{request_id:requestId}})});
-   if(!res.ok){token='';throw Error('GitHub отклонил запуск (HTTP '+res.status+'). Проверьте токен и права Actions.')}
-   say('Запуск принят. Ожидаем сбор данных…');
-   let runUrl='';
-   for(let i=0;i<150;i++){
-    await new Promise(resolve=>setTimeout(resolve,6000));
-    const poll=await fetch(runUrl || base+'/workflows/refresh.yml/runs?event=workflow_dispatch&per_page=50',{headers,cache:'no-store'});
-    if(!poll.ok)throw Error('Не удалось проверить статус. Откройте Actions в GitHub.');
-    const data=await poll.json();
-    const run=runUrl ? data : data.workflow_runs.find(x=>x.display_title==='Обновление '+requestId);
-    if(!run)continue;
-    runUrl=base+'/runs/'+run.id;
-    if(run.status==='completed'){
-     if(run.conclusion!=='success')throw Error('Запуск завершился без публикации. Подробности в GitHub Actions.');
-     location.reload();return;
-    }
-    say('GitHub проверяет источники и публикует отчёт…');
-   }
-   say('Проверка занимает больше времени. Статус доступен в GitHub Actions.');
-  }catch(error){say(error.message)}finally{button.disabled=false}
- }
-});
-</script>
+<footer><div class="wrap">palatine search</div></footer><style>
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.actions button,dialog button{cursor:pointer;font:inherit;border:0}
+.actions button:disabled{opacity:.6}
+#forget{background:none;color:#e9d8e6;font-size:14px;text-decoration:underline;text-underline-offset:3px}
+dialog{border:1px solid #d3ccd5;border-radius:12px;width:min(92vw,400px);font:inherit;color:#201c25;padding:22px}
+dialog::backdrop{background:#1c172066}
+#key{width:100%;margin:12px 0;padding:9px;border:1px solid #938b97;border-radius:6px;font:inherit}
+.remember{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:15px}
+#remember{margin:0;width:17px;height:17px;accent-color:#853858}
+dialog small{display:block;color:#605865;margin:4px 0 18px 25px}
+dialog button{padding:8px 16px;border-radius:24px;background:#efecf0}
+dialog button[type=submit]{background:#853858;color:white}
+.feedback{color:#e9d8e6;font-size:14px}.feedback:not(:empty){padding:10px 0}
+@media(max-width:800px){nav{flex-wrap:wrap;gap:8px;padding-block:12px}}
+</style>
+<dialog id="credentials" aria-labelledby="token-label">
+ <form autocomplete="off">
+  <label id="token-label" for="key">Токен GitHub для обновления отчёта</label>
+  <input id="key" type="password" required pattern=".*\S.*" autofocus autocomplete="off">
+  <label class="remember"><input id="remember" type="checkbox" aria-describedby="hint">Запомнить на этом устройстве</label>
+  <small id="hint">Токен сохранится в этом браузере. Используйте только на личном устройстве.</small>
+  <button type="submit">Запустить</button> <button type="button" id="cancel">Отмена</button>
+ </form>
+</dialog>
+<script src="refresh.js"></script>
 </body></html>

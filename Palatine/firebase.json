@@ -1,1 +1,12 @@
-{"hosting":{"public":"public","headers":[{"source":"**","headers":[{"key":"Cache-Control","value":"no-cache"}]}]}}
+{
+  "hosting": {
+    "public": "public",
+    "headers": [{
+      "source": "**",
+      "headers": [
+        {"key": "Cache-Control", "value": "no-cache"},
+        {"key": "Content-Security-Policy", "value": "script-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"}
+      ]
+    }]
+  }
+}
