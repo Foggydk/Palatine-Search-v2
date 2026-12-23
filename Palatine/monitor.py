@@ -19,6 +19,11 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+if __package__:
+    from .fl_mail import read_orders
+else:
+    from fl_mail import read_orders
+
 MSK = timezone(timedelta(hours=3))
 TENDERS = "Закупки · СпросРадар"
 JOBS = "Вакансии · Хабр Карьера"
@@ -163,6 +168,28 @@ def job_search(run):
 
 
 def freelance_search(run):
+    user, password = os.getenv("FL_MAIL_USER"), os.getenv("FL_MAIL_PASSWORD")
+    if user and password:
+        try:
+            matched = set()
+            for number, day, content in read_orders(user, password, run["notes"]):
+                run["seen"].add(number)
+                if number in matched or not (SPEECH.search(content) and DEMAND.search(content) and CONTEXT.search(content)):
+                    continue
+                matched.add(number)
+                topic = "Речевая аналитика" if re.search(r"речев\w*\s+аналитик", content, re.I) else "Распознавание речи"
+                url = f"https://www.fl.ru/projects/{number}/"
+                yield signal(url, None, f"{topic} · заказ №{number}", url, day,
+                             "Совпадение в рассылке FL.ru. Указана дата письма.", "Запрос исполнителя",
+                             "Откройте заказ и уточните задачу, объём записей и срок.")
+            if run["seen"]:
+                run["notes"].add("Проверена рассылка FL.ru за 7 дней")
+            return
+        except Exception:
+            # Не выводить ответ почтового сервера в публичный отчёт или журнал.
+            run["notes"].add("Ошибка чтения рассылки FL.ru, проверяем RSS")
+    elif user or password:
+        run["notes"].add("Почта настроена не полностью, проверяем RSS")
     for item in rss("https://www.fl.ru/rss/all.xml"):
         url = item.findtext("link")
         key = item.findtext("guid") or url

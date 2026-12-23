@@ -33,6 +33,9 @@ jobs:
 
       - name: Собрать новые сигналы
         working-directory: Palatine
+        env:
+          FL_MAIL_USER: ${{ secrets.FL_MAIL_USER }}
+          FL_MAIL_PASSWORD: ${{ secrets.FL_MAIL_PASSWORD }}
         run: python publish_report.py
 
       - name: Сохранить историю и отчёт в репозитории
