@@ -169,40 +169,66 @@ def job_search(run):
 
 def freelance_search(run):
     user, password = os.getenv("FL_MAIL_USER"), os.getenv("FL_MAIL_PASSWORD")
+    notes = run["notes"]
+    matches = {}
+
+    def add(number, day, content, title=None):
+        run["seen"].add(number)
+        if not (SPEECH.search(content) and DEMAND.search(content) and CONTEXT.search(content)):
+            return False
+        url = f"https://www.fl.ru/projects/{number}/"
+        topic = "Речевая аналитика" if re.search(r"речев\w*\s+аналитик", content, re.I) else "Распознавание речи"
+        # Письма остаются в памяти, публиковать фрагмент можно только из RSS.
+        if title or number not in matches:
+            matches[number] = signal(url, None, title or f"{topic} · заказ №{number}", url, day,
+                snippet(content,SPEECH) if title else "Совпадение в рассылке FL.ru. Указана дата письма.",
+                "Запрос исполнителя", "Проверить срок, условия отклика и объём записей.")
+        return True
+
     if user and password:
+        stats = dict(stage="CONNECT", letters=0, errors=0)
+        mail, hits = set(), set()
         try:
-            matched = set()
-            for number, day, content in read_orders(user, password, run["notes"]):
-                run["seen"].add(number)
-                if number in matched or not (SPEECH.search(content) and DEMAND.search(content) and CONTEXT.search(content)):
-                    continue
-                matched.add(number)
-                topic = "Речевая аналитика" if re.search(r"речев\w*\s+аналитик", content, re.I) else "Распознавание речи"
-                url = f"https://www.fl.ru/projects/{number}/"
-                yield signal(url, None, f"{topic} · заказ №{number}", url, day,
-                             "Совпадение в рассылке FL.ru. Указана дата письма.", "Запрос исполнителя",
-                             "Откройте заказ и уточните задачу, объём записей и срок.")
-            if run["seen"]:
-                run["notes"].add("Проверена рассылка FL.ru за 7 дней")
-            return
-        except Exception:
-            # Не выводить ответ почтового сервера в публичный отчёт или журнал.
-            run["notes"].add("Ошибка чтения рассылки FL.ru, проверяем RSS")
+            for number, day, content in read_orders(user, password, notes, stats):
+                mail.add(number)
+                if add(number, day, content):
+                    hits.add(number)
+        except Exception as exc:
+            stats["errors"] += 1
+            reason = "TIMEOUT" if isinstance(exc, TimeoutError) else type(exc).__name__
+            print("FL IMAP", stats["stage"], reason, flush=True)
+            notes.add("Почта недоступна на этапе " + stats["stage"] + ". Охват неполный")
+        notes.add(f"Писем {stats['letters']}, заказов {len(mail)}, совпадений {len(hits)}, ошибок {stats['errors']}")
     elif user or password:
-        run["notes"].add("Почта настроена не полностью, проверяем RSS")
-    for item in rss("https://www.fl.ru/rss/all.xml"):
-        url = item.findtext("link")
-        key = item.findtext("guid") or url
-        run["seen"].add(key)
-        title = item.findtext("title") or ""
-        if urlsplit(url).hostname not in {"fl.ru","www.fl.ru"} or not urlsplit(url).path.startswith("/projects/"):
-            continue
-        body = " ".join(excerpts(item.findtext("description")))
-        content = title + ". " + body
-        day = parsedate_to_datetime(item.findtext("pubDate")).date().isoformat()
-        if day>=run["since"] and SPEECH.search(content) and DEMAND.search(content) and CONTEXT.search(content):
-            yield signal(key,None,title,url,day,snippet(content,SPEECH),"Запрос исполнителя",
-                         "Уточнить, повторяется ли задача, кто заказчик и каков объём записей. Доступность заказа сверить в карточке.")
+        notes.add("Почта настроена не полностью")
+
+    feed, hits, errors = set(), set(), 0
+    try:
+        for item in rss("https://www.fl.ru/rss/all.xml"):
+            try:
+                link = urlsplit(item.findtext("link") or "")
+                match = re.match(r"^/projects/([0-9]{1,12})(?:/|$)", link.path)
+                if link.hostname not in {"fl.ru","www.fl.ru"} or not match:
+                    continue
+                number = match[1]
+                day = parsedate_to_datetime(item.findtext("pubDate") or "").date().isoformat()
+                if day < run["since"]:
+                    continue
+                title = item.findtext("title") or ""
+                content = title + ". " + " ".join(excerpts(item.findtext("description")))
+                feed.add(number)
+                if add(number, day, content, title):
+                    hits.add(number)
+            except (TypeError, ValueError, OverflowError):
+                errors += 1
+    except (OSError, ET.ParseError, ValueError) as exc:
+        errors += 1
+        code = getattr(exc, "code", "сбой")
+        notes.add(f"RSS недоступен ({code}). Охват неполный")
+        if not run["seen"]:
+            notes.add("Сбор прерван")
+    notes.add(f"RSS: заказов {len(feed)}, совпадений {len(hits)}, ошибок {errors}")
+    yield from matches.values()
 
 
 def issue_search(run):

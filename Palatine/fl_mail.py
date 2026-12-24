@@ -62,13 +62,17 @@ def parse_digest(message):
     return {key: " ".join(parts) for key, parts in orders.items()}
 
 
-def read_orders(user, password, notes):
+def read_orders(user, password, notes, stats):
     today = datetime.now(timezone.utc)
     since = imaplib.Time2Internaldate(today - timedelta(days=7))[1:12].strip()
+    stats["stage"] = "CONNECT"
     with imaplib.IMAP4_SSL("imap.beget.com", 993, ssl_context=ssl.create_default_context(), timeout=15) as box:
-        box.login(user, password)
+        stats["stage"] = "LOGIN"
+        box.login(user.strip(), password)
+        stats["stage"] = "INBOX"
         if box.select("INBOX", readonly=True)[0] != "OK":
             raise ValueError("INBOX")
+        stats["stage"] = "SEARCH"
         status, data = box.uid("SEARCH", None, "SINCE", since, "SMALLER", "1048576",
                                "OR", "FROM", SENDERS[0], "OR", "FROM", SENDERS[1], "FROM", SENDERS[2])
         if status != "OK":
@@ -80,10 +84,14 @@ def read_orders(user, password, notes):
             notes.add("Нет рассылок FL.ru за 7 дней")
         found = False
         for uid in reversed(uids[-MAX_MESSAGES:]):
+            stats["stage"] = "FETCH"
             status, parts = box.uid("FETCH", uid, "(BODY.PEEK[])")
             if status != "OK" or not parts or not isinstance(parts[0], tuple):
+                stats["errors"] += 1
                 notes.add("Часть писем FL.ru недоступна")
                 continue
+            stats["letters"] += 1
+            stats["stage"] = "PARSE"
             raw = parts[0][1]
             try:
                 message = BytesParser(policy=policy.default).parsebytes(raw)
@@ -94,6 +102,7 @@ def read_orders(user, password, notes):
                     continue
                 orders = parse_digest(message)
             except (ValueError, TypeError, LookupError, OverflowError, AttributeError):
+                stats["errors"] += 1
                 notes.add("Не удалось разобрать часть писем FL.ru")
                 continue
             for number, text in orders.items():
@@ -101,3 +110,4 @@ def read_orders(user, password, notes):
                 yield number, date.date().isoformat(), " ".join(text.split())
         if uids and not found:
             notes.add("Письма FL.ru найдены, прямые ссылки на заказы не распознаны")
+        stats["stage"] = "LOGOUT"

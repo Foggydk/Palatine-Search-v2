@@ -1,7 +1,10 @@
 name: Обновление Palatine Search
-run-name: Обновление ${{ inputs.request_id || 'по расписанию' }}
+run-name: Обновление ${{ inputs.request_id || (github.event_name == 'push' && 'после изменения сборщика') || 'по расписанию' }}
 
 on:
+  push:
+    branches: [main]
+    paths: ['Palatine/monitor.py', 'Palatine/fl_mail.py', 'Palatine/publish_report.py', 'Palatine/history.py']
   schedule:
     - cron: "0 */6 * * *"
   workflow_dispatch:
@@ -15,11 +18,12 @@ permissions:
   contents: write
 
 concurrency:
-  group: palatine-search-refresh-${{ github.ref }}
+  group: palatine-search-refresh
   cancel-in-progress: false
 
 jobs:
   refresh-and-publish:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -31,21 +35,21 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Проверить фильтры и историю
+        run: python -m unittest discover -s Palatine
+
+      - name: Загрузить историю
+        run: |
+          git fetch --depth=1 origin refs/heads/palatine-history
+          git worktree add --detach .state FETCH_HEAD
+
       - name: Собрать новые сигналы
         working-directory: Palatine
         env:
+          PALATINE_HISTORY: ${{ github.workspace }}/.state/seen.json
           FL_MAIL_USER: ${{ secrets.FL_MAIL_USER }}
           FL_MAIL_PASSWORD: ${{ secrets.FL_MAIL_PASSWORD }}
         run: python publish_report.py
-
-      - name: Сохранить историю и отчёт в репозитории
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Palatine/.history/history.sqlite Palatine/public/index.html Palatine/public/signals.csv
-          if ! git diff --cached --quiet; then
-            git commit -m "Обновить сигналы Palatine Search"
-          fi
 
       - name: Опубликовать на Firebase Hosting
         uses: FirebaseExtended/action-hosting-deploy@v0
@@ -54,3 +58,14 @@ jobs:
           projectId: palatine-search
           channelId: live
           entryPoint: Palatine
+
+      - name: Сохранить историю опубликованных сигналов
+        working-directory: .state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add seen.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Обновить историю Palatine Search"
+            git push origin HEAD:refs/heads/palatine-history
+          fi

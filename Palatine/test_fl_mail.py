@@ -22,7 +22,8 @@ class MailTests(unittest.TestCase):
     def setUp(self):
         self.run_state = {"seen": set(), "notes": set()}
 
-    def test_digest_privacy_and_deduplication(self, client):
+    @patch("monitor.rss", return_value=[])
+    def test_digest_privacy_and_deduplication(self, rss, client):
         box = client.return_value.__enter__.return_value
         box.select.return_value = ("OK", [])
         body = "Нужно настроить распознавание речи для звонков, private@example.org"
