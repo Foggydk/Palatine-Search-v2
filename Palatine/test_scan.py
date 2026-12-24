@@ -20,7 +20,40 @@ def order(number, text):
 
 
 class ScanTest(unittest.TestCase):
+    def test_order_filter(self):
+        examples = [
+            ("Требуется внедрить распознавание речи в колл-центр. Для всех", "Запрос исполнителя"),
+            ("Нужно автоматически переводить звонки в текст", "Нужна проверка"),
+            ("Хотим автоматизировать контроль качества операторов", "Нужна проверка"),
+            ("Ищем разработчика голосового бота для телефонии", "Нужна проверка"),
+            ("Нужно внедрить речевую аналитику для CRM. Только PRO", None),
+            ("Нужна ручная транскрибация интервью", None),
+            ("Необходима расшифровка аудио, один файл", None),
+            ("Нужно настроить телефонию в CRM", None),
+        ]
+        for text, expected in examples:
+            with self.subTest(text=text):
+                self.assertEqual(monitor.order_grade(text), expected)
+
+    def test_deadline_with_offset(self):
+        run = dict(now=datetime.fromisoformat("2026-12-25T06:00:00+03:00"), today="2026-12-25")
+        self.assertTrue(monitor.expired("2026-12-25T08:00:00+05:00", run))
+        self.assertFalse(monitor.expired("2026-12-25T08:01:00+05:00", run))
+        self.assertFalse(monitor.expired("2026-12-25", run))
+
+    @patch("monitor.fetch")
+    def test_catalog(self, fetch):
+        card = """<article class="task-card"><a class="task-card__title-link" href="/task/view/12">Ищем интегратора</a>
+        <p class="task-card__desc">Нужно внедрить ASR в CRM</p>
+        <span title="24.12.2026 18:00">вчера</span></article>"""
+        paid = card.replace('class="task-card"', 'class="task-card task-card--premium"').replace("/12", "/13")
+        fetch.return_value = (card + paid).encode()
+        run = dict(since="2026-12-01", notes=set(), seen=set())
+        self.assertEqual([x["key"] for x in monitor.freelance_ru_search(run)], ["12"])
+        self.assertEqual(len(run["seen"]), 2)
+
     @patch("builtins.print")
+    @patch("monitor.freelance_ru_search", return_value=[])
     @patch.dict(os.environ, FL_MAIL_USER="test", FL_MAIL_PASSWORD="dummy")
     @patch("monitor.issue_search", return_value=[])
     @patch("monitor.tender_search", return_value=[])

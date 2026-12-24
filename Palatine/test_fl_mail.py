@@ -41,11 +41,23 @@ class MailTests(unittest.TestCase):
         box.select.assert_called_once_with("INBOX", readonly=True)
 
     @patch("monitor.rss", return_value=[])
-    def test_mail_error_does_not_expose_details(self, rss, client):
+    @patch("builtins.print")
+    def test_mail_error_does_not_expose_details(self, log, rss, client):
         client.side_effect = OSError("private mailbox details")
         self.assertEqual(list(monitor.freelance_search(self.run_state)), [])
         rss.assert_called_once()
         self.assertNotIn("private", str(self.run_state))
+        self.assertNotIn("private", str(log.call_args))
+
+    @patch("monitor.rss", return_value=[])
+    def test_unrecognized_links_do_not_skip_rss(self, rss, client):
+        box = client.return_value.__enter__.return_value
+        box.select.return_value = ("OK", [])
+        raw = digest('<a href="https://tracking.example.org/1">Заказ</a>')
+        box.uid.side_effect = [("OK", [b"1"]), ("OK", [(b"", raw)])]
+        self.assertEqual(list(monitor.freelance_search(self.run_state)), [])
+        rss.assert_called_once()
+        self.assertIn("не распознаны", str(self.run_state["notes"]))
 
 
 if __name__ == "__main__":

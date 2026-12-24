@@ -68,7 +68,16 @@ def read_orders(user, password, notes, stats):
     stats["stage"] = "CONNECT"
     with imaplib.IMAP4_SSL("imap.beget.com", 993, ssl_context=ssl.create_default_context(), timeout=15) as box:
         stats["stage"] = "LOGIN"
-        box.login(user.strip(), password)
+        try:
+            box.login(user.strip(), password.rstrip("\r\n"))
+        except imaplib.IMAP4.error as exc:
+            # В журнал попадает только код из фиксированного списка.
+            response = str(exc).upper()
+            for code in ("AUTHENTICATIONFAILED", "AUTHORIZATIONFAILED", "UNAVAILABLE", "PRIVACYREQUIRED", "CONTACTADMIN"):
+                if code in response:
+                    stats["stage"] = "LOGIN_" + code
+                    break
+            raise
         stats["stage"] = "INBOX"
         if box.select("INBOX", readonly=True)[0] != "OK":
             raise ValueError("INBOX")

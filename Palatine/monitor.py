@@ -28,11 +28,16 @@ MSK = timezone(timedelta(hours=3))
 TENDERS = "Закупки · СпросРадар"
 JOBS = "Вакансии · Хабр Карьера"
 PROJECTS = "Заказы · FL.ru"
+FREELANCE = "Заказы · Freelance.ru"
 ISSUES = "Запросы функций · GitHub"
 SPEECH = re.compile(r"речев\w*\s+аналитик|транскри[пб]\w*|распознаван\w*\s+(?:русской\s+)?речи|расшифров\w*\s+(?:аудио|звонк|встреч|запис)|\bASR\b|speech.to.text|transcri(?:pt|b)", re.I)
 ACTION = re.compile(r"разрабат|разработ|настраив|улучша|дообуч|внедр|интегр|создава|пилот|тестир|оптимиз", re.I)
 DEMAND = re.compile(r"нуж[ен]|требуется|необходим|ищем|ищу|сделать|настроить|разработать|подключить|реализовать|внедрить", re.I)
-CONTEXT = re.compile(r"\bCRM\b|срм|телефон|звонк|встреч|голосов|совещани|диктофон|интервью|аудио", re.I)
+CONTEXT = re.compile(r"\bCRM\b|срм|телефон|звон[ко]|встреч|голосов|совещани|диктофон|интервью|аудио|(?:колл?|контакт|call)[ -]?(?:центр|center|centre)|разговор|битрикс|amocrm|запис[ьи]|речи в текст|качества операторов", re.I)
+TO_TEXT = re.compile(r"(?:звонк|голосов|аудио|разговор|запис).{0,55}в текст|перевод.{0,30}речи в текст|голосов\w* (?:бот|робот)|контрол\w* качества (?:звонков|разговоров|операторов)", re.I)
+MANUAL = re.compile(r"вручную|ручн\w* (?:расшифров|транскри)|без (?:ии\b|нейросет|автоматизац)|нужен транскрибатор", re.I)
+PAID = re.compile(r"только (?:для )?(?:pro\b|премиум)|платный отклик", re.I)
+AUTOMATION = re.compile(r"автомат|интегр|внедр|подключ|API\b|разработ|настро|бот\b|сервис|систем|программ|регуляр|кажд\w+ (?:день|звонок)|потоков", re.I)
 PROVIDER = re.compile(r"provider|alternative|self.host|on.prem|data residency|cost|privacy", re.I)
 ISSUE_DEMAND = re.compile(r"support|allow|add\b|would like|request|need\b|please|option", re.I)
 
@@ -70,6 +75,19 @@ def signal(key, org, title, url, published, evidence, assessment, next_step, mon
                 evidence=evidence, assessment=assessment, next_step=next_step, money=money, deadline=deadline)
 
 
+def expired(due, run):
+    if not due:
+        return False
+    if len(due) == 10:
+        return due < run["today"]
+    try:
+        deadline = datetime.fromisoformat(due.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    # Без смещения не угадываем местное время заказчика.
+    return deadline <= run["now"] if deadline.tzinfo else due[:10] < run["today"]
+
+
 def tender_search(run):
     for query in ("речевой аналитики", "распознавания речи", "автоматизированной обработке вызовов", "транскрибация"):
         params = dict(q=query, state="all", published_from=run["since"], limit=20)
@@ -84,7 +102,7 @@ def tender_search(run):
                 if state not in {"open", "unknown"} or row["currentness"].get("phase") != "invitation":
                     continue
                 due = row.get("application_deadline") or ""
-                if state == "unknown" and (not due or iso_day(due) < run["today"]):
+                if expired(due, run) or (state == "unknown" and not due):
                     continue
                 title = row["title"]
                 positions = [(p.get("name") or "", p.get("sum")) for p in (row.get("purchase_objects") or [])]
@@ -97,9 +115,16 @@ def tender_search(run):
                 if amount:
                     value += f". Позиция: {amount} {currency}"
                 step = "Сверить ТЗ с возможностями Speech API и выяснить, нужен ли интегратор."
-                if "сопровожд" in title.lower():
-                    step = "Сопровождение действующей системы. Проверить, допускается ли замена компонента."
                 grade = "Явная потребность" if state=="open" else "Уточнить статус процедуры"
+                if "сопровожд" in title.lower():
+                    grade = "Нужна проверка"
+                    step = "Сопровождение действующей системы. Проверить, допускается ли замена компонента."
+                elif re.search("speechkit|роботел", title+" "+line, re.I):
+                    grade = "Нужна проверка"
+                    step = "Указан конкретный продукт. Сверить в ТЗ допустимость аналога и требования к API."
+                elif "аудиобейдж" in title.lower():
+                    grade = "Нужна проверка"
+                    step = "Закупка оборудования. Найти интегратора и уточнить, кто выбирает распознавание речи."
                 yield signal(key,row.get("customer_name"),title,row.get("sprosradar_url") or row["canonical_url"],
                              iso_day(row.get("source_published_at")),snippet(line,SPEECH),grade,step,value,due)
             cursor = data.get("next_cursor")
@@ -167,22 +192,39 @@ def job_search(run):
                 run["notes"].add(f"Не прочитана вакансия {key} ({type(exc).__name__})")
 
 
+def order_grade(text):
+    if MANUAL.search(text) or PAID.search(text) or not CONTEXT.search(text):
+        return None
+    if not (SPEECH.search(text) or TO_TEXT.search(text)):
+        return None
+    if not (DEMAND.search(text) or re.search(r"хотим|нужн|требуются|автоматизировать|создать", text, re.I)):
+        return None
+    if not AUTOMATION.search(text):
+        if re.search(r"разов\w* (?:работ|задач|расшифров)|одн[оу] (?:интервью|запись)|один (?:файл|звонок)", text, re.I):
+            return None
+        return "Нужна проверка"
+    return "Запрос исполнителя" if re.search(r"\bдля всех\b", text, re.I) else "Нужна проверка"
+
+
 def freelance_search(run):
     user, password = os.getenv("FL_MAIL_USER"), os.getenv("FL_MAIL_PASSWORD")
     notes = run["notes"]
-    matches = {}
+    matches, excluded = {}, set()
 
     def add(number, day, content, title=None):
         run["seen"].add(number)
-        if not (SPEECH.search(content) and DEMAND.search(content) and CONTEXT.search(content)):
+        if PAID.search(content) or MANUAL.search(content):
+            excluded.add(number)
+        grade = order_grade(content)
+        if not grade:
             return False
         url = f"https://www.fl.ru/projects/{number}/"
-        topic = "Речевая аналитика" if re.search(r"речев\w*\s+аналитик", content, re.I) else "Распознавание речи"
+        topic = "Речевые технологии"
         # Письма остаются в памяти, публиковать фрагмент можно только из RSS.
         if title or number not in matches:
             matches[number] = signal(url, None, title or f"{topic} · заказ №{number}", url, day,
-                snippet(content,SPEECH) if title else "Совпадение в рассылке FL.ru. Указана дата письма.",
-                "Запрос исполнителя", "Проверить срок, условия отклика и объём записей.")
+                snippet(content,SPEECH if SPEECH.search(content) else TO_TEXT) if title else "Совпадение в рассылке FL.ru. Указана дата письма.",
+                grade, "Проверить срок, возможность бесплатного отклика и автоматизации обработки речи.")
         return True
 
     if user and password:
@@ -228,7 +270,40 @@ def freelance_search(run):
         if not run["seen"]:
             notes.add("Сбор прерван")
     notes.add(f"RSS: заказов {len(feed)}, совпадений {len(hits)}, ошибок {errors}")
-    yield from matches.values()
+    for number, result in matches.items():
+        if number not in excluded:
+            yield result
+
+
+def freelance_ru_search(run):
+    """Первая страница открытых заданий. Видимость не гарантирует бесплатный отклик."""
+    catalog = fetch("https://freelance.ru/project/search").decode("utf-8")
+    cards = re.findall(r'<article class="task-card\b([^"]*)">(.*?)</article>', catalog, re.S)
+    if not cards:
+        raise ValueError("Карточки Freelance.ru не найдены, проверьте формат каталога")
+    premium = broken = 0
+    for flags, card in cards:
+        link = re.search(r'href="/task/view/(\d+)"[^>]*>(.*?)</a>', card, re.S)
+        stamp = re.search(r'title="(\d\d\.\d\d\.\d{4}) \d\d:\d\d"', card)
+        desc = re.search(r'<p class="task-card__desc">(.*?)</p>', card, re.S)
+        if not link or not stamp:
+            broken += 1
+            continue
+        key = link[1]
+        run["seen"].add(key)
+        if "task-card--premium" in flags or "Только для Премиум" in card:
+            premium += 1
+            continue
+        day = datetime.strptime(stamp[1], "%d.%m.%Y").date().isoformat()
+        title = " ".join(plain(link[2]).split())
+        text = title + ". " + (" ".join(plain(desc[1]).split()) if desc else "")
+        if day >= run["since"] and order_grade(text):
+            yield signal(key, None, title, "https://freelance.ru/task/view/"+key, day,
+                         snippet(text, SPEECH if SPEECH.search(text) else TO_TEXT), "Нужна проверка",
+                         "Уточнить условия отклика и проверить, нужна ли автоматизация.")
+    if not run["seen"]:
+        raise ValueError("Нет читаемых карточек Freelance.ru")
+    run["notes"].add(f"Первая страница. Пропущено премиум-заданий {premium}, нечитаемых карточек {broken}")
 
 
 def issue_search(run):
@@ -303,8 +378,8 @@ def scan(folder):
     with closing(sqlite3.connect(folder/"history.sqlite", timeout=60)) as db:
         db.execute("CREATE TABLE IF NOT EXISTS signals(source TEXT, key TEXT, first TEXT, last TEXT, data TEXT, PRIMARY KEY(source,key))")
         stats, rows = [], []
-        for source, fetcher in [(TENDERS,tender_search),(JOBS,job_search),(PROJECTS,freelance_search),(ISSUES,issue_search)]:
-            run=dict(today=now.date().isoformat(),since=(now.date()-timedelta(days=30)).isoformat(),
+        for source, fetcher in [(TENDERS,tender_search),(JOBS,job_search),(PROJECTS,freelance_search),(ISSUES,issue_search),(FREELANCE,freelance_ru_search)]:
+            run=dict(now=now,today=now.date().isoformat(),since=(now.date()-timedelta(days=30)).isoformat(),
                      github_since=(now.date()-timedelta(days=90)).isoformat(),notes=set(),seen=set())
             found = {}
             try:
@@ -326,7 +401,7 @@ def scan(folder):
             status=" / ".join(sorted(run["notes"])) or "Проверено."
             stats.append((source,len(run["seen"]),len(found),new,status))
             print(source, f"просмотрено {len(run['seen'])}, совпадений {len(found)}, новых {new}.",status,flush=True)
-        priority = {"Явная потребность":0,"Уточнить статус процедуры":1,"Запрос исполнителя":2,"Косвенный спрос":3,"Запрос функции":4}
+        priority = {"Явная потребность":0,"Запрос исполнителя":1,"Запрос функции":2,"Уточнить статус процедуры":3,"Нужна проверка":4,"Косвенный спрос":5}
         rows.sort(key=lambda r: (priority[r["assessment"]],r["deadline"] or "9999",r["org"]))
         report(folder,now.strftime("%d.%m.%Y %H:%M"),stats,rows)
     return stats
