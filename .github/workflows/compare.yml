@@ -1,0 +1,17 @@
+name: Сверка выборки Bidzaar со СпросРадаром
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['Palatine/compare_bidzaar.py']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 Palatine/compare_bidzaar.py

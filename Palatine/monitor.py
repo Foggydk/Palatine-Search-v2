@@ -1,5 +1,6 @@
 """palatine search — поиск сигналов спроса на Palatine Speech. Python 3.10+, стандартная библиотека."""
 import argparse
+from collections import Counter
 import csv
 import html
 import io
@@ -192,16 +193,31 @@ def job_search(run):
                 run["notes"].add(f"Не прочитана вакансия {key} ({type(exc).__name__})")
 
 
-def order_grade(text):
-    if MANUAL.search(text) or PAID.search(text) or not CONTEXT.search(text):
-        return None
-    if not (SPEECH.search(text) or TO_TEXT.search(text)):
-        return None
-    if not (DEMAND.search(text) or re.search(r"хотим|нужн|требуются|автоматизировать|создать", text, re.I)):
-        return None
+VOICE_TASK = re.compile(r"\b(?:stt|whisper)\b|речев\w* и текстов\w* аналитик|(?:транскриби|транскрипт|транскрибац)\w*|(?:обработк|анализ)\w* (?:записей )?(?:звонков|разговоров)", re.I)
+COPY_AUDIO = re.compile(r"(?:прослуш\w*.{0,100}(?:перепечат|выписыва)|перепечат\w*.{0,35}голосов)", re.I)
+
+
+def rejection(text):
+    if PAID.search(text):
+        return "платный отклик"
+    if MANUAL.search(text) or (COPY_AUDIO.search(text) and not re.search(r"автомат|интегр|\bAPI\b", text, re.I)):
+        return "ручная работа"
+    if not (SPEECH.search(text) or TO_TEXT.search(text) or VOICE_TASK.search(text)):
+        return "нет речевой задачи"
+    if not CONTEXT.search(text):
+        return "нет контекста"
+    if not (DEMAND.search(text) or re.search(r"хотим|нужн|требуются|автоматизировать|создать|внедрение|интеграция|разработка", text, re.I)):
+        return "нет явного запроса"
     if not AUTOMATION.search(text):
         if re.search(r"разов\w* (?:работ|задач|расшифров)|одн[оу] (?:интервью|запись)|один (?:файл|звонок)", text, re.I):
-            return None
+            return "разовая работа"
+    return ""
+
+
+def order_grade(text):
+    if rejection(text):
+        return None
+    if not AUTOMATION.search(text):
         return "Нужна проверка"
     return "Запрос исполнителя" if re.search(r"\bдля всех\b", text, re.I) else "Нужна проверка"
 
@@ -210,10 +226,17 @@ def freelance_search(run):
     user, password = os.getenv("FL_MAIL_USER"), os.getenv("FL_MAIL_PASSWORD")
     notes = run["notes"]
     matches, excluded = {}, set()
+    reasons = {"почта": {}, "RSS": {}}
+    free = set()
 
     def add(number, day, content, title=None):
         run["seen"].add(number)
-        if PAID.search(content) or MANUAL.search(content):
+        reason = rejection(content)
+        channel = "почта" if title is None else "RSS"
+        reasons[channel][number] = reason or "совпадение"
+        if title and re.search(r"\bдля всех\b", title, re.I):
+            free.add(number)
+        if reason in {"платный отклик", "ручная работа"}:
             excluded.add(number)
         grade = order_grade(content)
         if not grade:
@@ -270,8 +293,14 @@ def freelance_search(run):
         if not run["seen"]:
             notes.add("Сбор прерван")
     notes.add(f"RSS: заказов {len(feed)}, совпадений {len(hits)}, ошибок {errors}")
+    for channel, decisions in reasons.items():
+        if decisions:
+            print("FL.ru", channel, dict(Counter(decisions.values())))
+    print("FL.ru RSS, отметка для всех:", len(free))
     for number, result in matches.items():
         if number not in excluded:
+            if number not in free:
+                result["assessment"] = "Нужна проверка"
             yield result
 
 
@@ -282,6 +311,7 @@ def freelance_ru_search(run):
     if not cards:
         raise ValueError("Карточки Freelance.ru не найдены, проверьте формат каталога")
     premium = broken = 0
+    reasons = Counter()
     for flags, card in cards:
         link = re.search(r'href="/task/view/(\d+)"[^>]*>(.*?)</a>', card, re.S)
         stamp = re.search(r'title="(\d\d\.\d\d\.\d{4}) \d\d:\d\d"', card)
@@ -297,12 +327,14 @@ def freelance_ru_search(run):
         day = datetime.strptime(stamp[1], "%d.%m.%Y").date().isoformat()
         title = " ".join(plain(link[2]).split())
         text = title + ". " + (" ".join(plain(desc[1]).split()) if desc else "")
+        reasons[rejection(text) or "совпадение"] += 1
         if day >= run["since"] and order_grade(text):
             yield signal(key, None, title, "https://freelance.ru/task/view/"+key, day,
                          snippet(text, SPEECH if SPEECH.search(text) else TO_TEXT), "Нужна проверка",
                          "Уточнить условия отклика и проверить, нужна ли автоматизация.")
     if not run["seen"]:
         raise ValueError("Нет читаемых карточек Freelance.ru")
+    print("Freelance.ru без Премиум", dict(reasons))
     run["notes"].add(f"Первая страница. Пропущено премиум-заданий {premium}, нечитаемых карточек {broken}")
 
 
