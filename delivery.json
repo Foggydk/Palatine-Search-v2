@@ -1,6 +1,6 @@
 {
   "test-v1": {
     "attempts": 2,
-    "status": "unknown"
+    "status": "sent"
   }
 }
