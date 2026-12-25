@@ -72,6 +72,29 @@ class DeliveryTest(unittest.TestCase):
                          dict(published=(now-timedelta(hours=25)).isoformat()), dict(published="2026-12-25")]:
             self.assertFalse(tg.eligible(dict(self.row, **override), now))
 
+    @patch("telegram_delivery.telegram_api")
+    def test_check_only_reads_bot_group_and_permissions(self, api):
+        def ok(**values):
+            return 200, {"ok": True, "result": values}
+        bot = ok(id=123)
+        group = ok(type="supergroup")
+        for chat, results, reason in [
+            ("-42", [(401, {"description": "hidden"})], "токен"),
+            ("123", [bot], "самого бота"),
+            ("42", [bot], "минус"),
+            ("-42", [bot, (400, {})], "недоступна"),
+            ("-42", [bot, ok(type="channel")], "не является группой"),
+            ("-42", [bot, group, ok(status="left")], "не состоит"),
+            ("-42", [bot, group, ok(status="restricted", is_member=True, can_send_messages=False)], "запрещено"),
+        ]:
+            api.side_effect = results
+            with self.assertRaisesRegex(SystemExit, reason) as error:
+                tg.check_access("fake", chat)
+            self.assertNotIn("hidden", str(error.exception))
+        api.side_effect = [bot, group, ok(status="member")]
+        tg.check_access("fake", "-42")
+        self.assertEqual({call.args[1] for call in api.call_args_list}, {"getMe", "getChat", "getChatMember"})
+
     @patch("telegram_delivery.HTTPSConnection")
     def test_telegram_api_outcomes(self, client):
         conn = client.return_value

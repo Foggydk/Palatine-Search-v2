@@ -20,23 +20,60 @@ def message(row):
     return "\n".join(lines)
 
 
-def send(token, chat, text):
+def telegram_api(token, method, params):
     # Не записываем URL с токеном и содержимое ответа в логи.
     conn = HTTPSConnection("api.telegram.org", timeout=15)
     try:
-        payload = json.dumps({"chat_id": chat, "text": text,
-                              "link_preview_options": {"is_disabled": True}}).encode()
-        conn.request("POST", "/bot"+token+"/sendMessage", payload, {"Content-Type":"application/json"})
+        payload = json.dumps(params).encode()
+        conn.request("POST", "/bot"+token+"/"+method, payload, {"Content-Type":"application/json"})
         response = conn.getresponse()
         data = json.loads(response.read())
-        if response.status == 200 and data.get("ok") is True and data.get("result", {}).get("message_id"):
-            return "sent"
-        if 400 <= response.status < 500 and data.get("ok") is False:
-            return "rejected"
+        if isinstance(data, dict):
+            return response.status, data
     except (OSError, ValueError, HTTPException, AttributeError):
         pass
     finally:
         conn.close()
+    return 0, {}
+
+
+def check_access(token, chat):
+    def lookup(method, params, reason):
+        status, data = telegram_api(token, method, params)
+        if status == 200 and data.get("ok") is True and isinstance(data.get("result"), dict):
+            return data["result"]
+        if status not in (400, 401, 403, 404):
+            raise SystemExit("Telegram: временная ошибка проверки " + method)
+        raise SystemExit("Telegram: " + reason)
+
+    bot = lookup("getMe", {}, "проверьте токен бота")
+    if str(bot.get("id")) == chat:
+        raise SystemExit("Telegram: вместо ID группы указан ID самого бота")
+    if not re.fullmatch(r"-[1-9][0-9]*", chat):
+        raise SystemExit("Telegram: требуется числовой ID тестовой группы со знаком минус")
+    group = lookup("getChat", {"chat_id": chat}, "группа недоступна, проверьте ID и добавление бота")
+    if group.get("type") not in ("group", "supergroup"):
+        raise SystemExit("Telegram: указанный чат не является группой")
+    member = lookup("getChatMember", {"chat_id": chat, "user_id": bot["id"]},
+                    "не удалось подтвердить участие бота в группе")
+    role = member.get("status")
+    if role in ("left", "kicked") or (role == "restricted" and not member.get("is_member")):
+        raise SystemExit("Telegram: бот не состоит в группе")
+    if ((role == "member" and group.get("permissions", {}).get("can_send_messages") is False)
+            or (role == "restricted" and not member.get("can_send_messages"))):
+        raise SystemExit("Telegram: боту запрещено отправлять сообщения")
+    print("Telegram: доступ к тестовой группе подтверждён")
+
+
+def send(token, chat, text):
+    status, data = telegram_api(token, "sendMessage", {"chat_id": chat, "text": text,
+                                                      "link_preview_options": {"is_disabled": True}})
+    result = data.get("result")
+    if status == 200 and data.get("ok") is True and isinstance(result, dict) and result.get("message_id"):
+        return "sent"
+    if 400 <= status < 500 and data.get("ok") is False:
+        print("Telegram: отказ в отправке, HTTP", status)
+        return "rejected"
     return "unknown"
 
 
@@ -126,9 +163,13 @@ def run(folder, mode, candidates, transport):
 if __name__ == "__main__":
     mode = sys.argv[1]
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.environ.get("TELEGRAM_TEST_CHAT_ID" if mode == "test" else "TELEGRAM_CHAT_ID", "").strip()
+    chat = os.environ.get("TELEGRAM_TEST_CHAT_ID" if mode in ("test", "check") else "TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat:
         raise SystemExit("Не настроены секреты бота или чата")
+    if mode in ("test", "check"):
+        check_access(token, chat)
+        if mode == "check":
+            raise SystemExit(0)
     rows = [] if mode == "test" else json.loads(Path(os.environ["CANDIDATES"]).read_text(encoding="utf-8"))
     if not run(Path(".state"), mode, rows, lambda text: send(token, chat, text)):
         raise SystemExit("Проверить Telegram и статус доставки в delivery.json")
