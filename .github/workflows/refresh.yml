@@ -47,6 +47,7 @@ jobs:
         working-directory: Palatine
         env:
           PALATINE_HISTORY: ${{ github.workspace }}/.state/seen.json
+          CANDIDATES: ${{ runner.temp }}/palatine-candidates.json
           FL_MAIL_USER: ${{ secrets.FL_MAIL_USER }}
           FL_MAIL_PASSWORD: ${{ secrets.FL_MAIL_PASSWORD }}
         run: python publish_report.py
@@ -69,3 +70,11 @@ jobs:
             git commit -m "Обновить историю Palatine Search"
             git push origin HEAD:refs/heads/palatine-history
           fi
+
+      - name: Уведомить о новых заказах FL.ru
+        if: vars.TELEGRAM_ENABLED == 'true'
+        env:
+          CANDIDATES: ${{ runner.temp }}/palatine-candidates.json
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python Palatine/telegram_delivery.py live

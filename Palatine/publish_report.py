@@ -1,5 +1,6 @@
 """Подготовить статические файлы Hosting после сканирования."""
 import html
+import json
 import os
 import shutil
 from pathlib import Path
@@ -19,7 +20,8 @@ with tempfile.TemporaryDirectory() as temp:
         history.restore(ledger, folder/"history.sqlite")
     elif state.exists():
         shutil.copyfile(state, folder/"history.sqlite")
-    stats = monitor.scan(folder)
+    candidates = []
+    stats = monitor.scan(folder, candidates)
     if all("Сбор прерван" in row[4] and row[2] == 0 for row in stats):
         raise SystemExit("Все источники недоступны. Прежний отчёт сохранён.")
     page = (folder/"report.html").read_text(encoding="utf-8")
@@ -31,5 +33,7 @@ with tempfile.TemporaryDirectory() as temp:
     shutil.copyfile(folder/"signals.csv", root/"public/signals.csv")
     if ledger:
         history.save(folder/"history.sqlite", ledger)
+        if os.getenv("CANDIDATES"):
+            Path(os.environ["CANDIDATES"]).write_text(json.dumps(candidates), encoding="utf-8")
     else:
         shutil.copyfile(folder/"history.sqlite", state)

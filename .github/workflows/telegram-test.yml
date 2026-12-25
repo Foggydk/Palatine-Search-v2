@@ -1,0 +1,26 @@
+name: Проверка Telegram без реальных заказов
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: palatine-search-refresh
+  cancel-in-progress: false
+jobs:
+  test-delivery:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Загрузить статусы доставки
+        run: |
+          git fetch --depth=1 origin refs/heads/palatine-history
+          git worktree add --detach .state FETCH_HEAD
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - name: Дважды обработать одну тестовую карточку
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_TEST_CHAT_ID: ${{ secrets.TELEGRAM_TEST_CHAT_ID }}
+        run: python3 Palatine/telegram_delivery.py test

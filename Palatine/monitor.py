@@ -234,7 +234,7 @@ def freelance_search(run):
         reason = rejection(content)
         channel = "почта" if title is None else "RSS"
         reasons[channel][number] = reason or "совпадение"
-        if title and re.search(r"\bдля всех\b", title, re.I):
+        if title and re.search(r"(?:\(|,)\s*для всех\)\s*$", title, re.I):
             free.add(number)
         if reason in {"платный отклик", "ручная работа"}:
             excluded.add(number)
@@ -276,13 +276,13 @@ def freelance_search(run):
                 if link.hostname not in {"fl.ru","www.fl.ru"} or not match:
                     continue
                 number = match[1]
-                day = parsedate_to_datetime(item.findtext("pubDate") or "").date().isoformat()
-                if day < run["since"]:
+                published = parsedate_to_datetime(item.findtext("pubDate") or "")
+                if published.date().isoformat() < run["since"]:
                     continue
                 title = item.findtext("title") or ""
                 content = title + ". " + " ".join(excerpts(item.findtext("description")))
                 feed.add(number)
-                if add(number, day, content, title):
+                if add(number, published.isoformat(timespec="minutes"), content, title):
                     hits.add(number)
             except (TypeError, ValueError, OverflowError):
                 errors += 1
@@ -403,7 +403,7 @@ def report(folder, stamp, stats, rows):
     atomic(folder/"report.html", page, "utf-8")
 
 
-def scan(folder):
+def scan(folder, candidates=None):
     folder.mkdir(parents=True,exist_ok=True)
     now=datetime.now(MSK)
     stamp=now.isoformat(timespec="seconds")
@@ -429,6 +429,8 @@ def scan(folder):
                     if not added:
                         db.execute("UPDATE signals SET last=?,data=? WHERE source=? AND key=?",(stamp,saved,source,key))
                     item["first"]=db.execute("SELECT first FROM signals WHERE source=? AND key=?",(source,key)).fetchone()[0]
+                    if candidates is not None and source == PROJECTS:
+                        candidates.append(dict(item, new=bool(added)))
                     rows.append(item)
             status=" / ".join(sorted(run["notes"])) or "Проверено."
             stats.append((source,len(run["seen"]),len(found),new,status))
