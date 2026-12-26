@@ -34,6 +34,13 @@ ISSUES = "Запросы функций · GitHub"
 WORKSPACE = "Тендеры · Workspace"
 HUNT = "Заказы · Freelancehunt"
 INTERNATIONAL = "Заказы · Freelancer.com"
+REPLY_RULES = {
+    PROJECTS: "Бесплатный отклик по отметке «для всех». Для Telegram дополнительно проверяем свежесть и доступность заказа.",
+    FREELANCE: "Для отклика нужен пакет или премиум. В Telegram не отправляем.",
+    WORKSPACE: "Самостоятельный отклик требует PRO. Бесплатно только по приглашению. В Telegram не отправляем.",
+    HUNT: "Площадка объявляла об отказе в работе пользователям из РФ. В Telegram не отправляем.",
+    INTERNATIONAL: "Площадка не допускает пользователей и компании из России. В Telegram не отправляем.",
+}
 SPEECH = re.compile(r"речев\w*\s+аналитик|транскри[пб]\w*|распознаван\w*\s+(?:русской\s+)?речи|расшифров\w*\s+(?:аудио|звонк|встреч|запис)|\bASR\b|speech.to.text|transcri(?:pt|b)", re.I)
 ACTION = re.compile(r"разрабат|разработ|настраив|улучша|дообуч|внедр|интегр|создава|пилот|тестир|оптимиз", re.I)
 DEMAND = re.compile(r"нуж[ен]|требуется|необходим|ищем|ищу|сделать|настроить|разработать|подключить|реализовать|внедрить", re.I)
@@ -368,7 +375,7 @@ def direct_rss(run, workspace):
         ("workspace.ru", "/tenders/rss/", r"/tenders/[\w-]+-(\d+)/?")
         if workspace else ("freelancehunt.com", "/projects.rss", r"/project/[^/]+/(\d+)\.html"))
     items = rss("https://" + host + feed)
-    run["notes"].add(f"Открытая RSS-лента · {len(items)} публикаций. Условия отклика не проверены.")
+    run["notes"].add(f"Открытая RSS-лента · {len(items)} публикаций.")
     for item in items:
         link = urlsplit((item.findtext("link") or "").strip())
         match = re.fullmatch(pattern, link.path)
@@ -409,7 +416,7 @@ def direct_rss(run, workspace):
 
 
 def freelancer_search(run):
-    run["notes"].add("Открытый API · до 50 активных заказов на запрос. Условия отклика не проверены.")
+    run["notes"].add("Открытый API · до 50 активных заказов на запрос.")
     for query in ("Deepgram", "Whisper", "STT", "ASR"):
         data = json.loads(fetch("https://www.freelancer.com/api/projects/0.1/projects/active/",
                                 {"query": query, "limit": 50, "full_description": "true"}))
@@ -519,6 +526,8 @@ def scan(folder, candidates=None):
             found = {}
             try:
                 for item in fetcher(run):
+                    if source in REPLY_RULES and source != PROJECTS:
+                        item["next_step"] = REPLY_RULES[source]
                     found[item["key"]]=item
             except Exception as exc:
                 run["notes"].add("Сбор прерван: "+str(exc))
@@ -535,6 +544,8 @@ def scan(folder, candidates=None):
                     if candidates is not None and source == PROJECTS:
                         candidates.append(dict(item, new=bool(added)))
                     rows.append(item)
+            if source in REPLY_RULES:
+                run["notes"].add(REPLY_RULES[source])
             status=" / ".join(sorted(run["notes"])) or "Проверено."
             stats.append((source,len(run["seen"]),len(found),new,status))
             print(source, f"просмотрено {len(run['seen'])}, совпадений {len(found)}, новых {new}.",status,flush=True)

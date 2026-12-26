@@ -68,6 +68,9 @@ class DeliveryTest(unittest.TestCase):
 
     def test_only_recent_verified_orders(self):
         now = datetime.now(timezone.utc)
+        for source in ("Тендеры · Workspace", "Заказы · Freelancehunt", "Заказы · Freelancer.com", "Заказы · Freelance.ru"):
+            self.assertFalse(tg.eligible(dict(self.row, source=source), now))
+        self.assertIn("Бесплатный отклик", tg.message(self.row))
         for override in [dict(assessment="Нужна проверка"), dict(title="Ищем подрядчика для всех клиентов"),
                          dict(published=(now-timedelta(hours=25)).isoformat()), dict(published="2026-12-25")]:
             self.assertFalse(tg.eligible(dict(self.row, **override), now))

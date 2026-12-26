@@ -25,7 +25,7 @@
 
 ## Как читать результаты
 
-Workspace, Freelancehunt и Freelancer.com показываются только в отчёте. Проверьте возможность и стоимость отклика на площадке. Новые совпадения из этих лент в Telegram не отправляются.
+Для команды из России в Telegram проходят только свежие заказы [FL.ru](https://www.fl.ru/) с пометкой «для всех» и доступным откликом. Остальные площадки остаются в отчёте. [Workspace](https://workspace.ru/advertising/) допускает бесплатный отклик по приглашению. [Freelance.ru](https://freelance.ru/faq/index/view_category/id/39) требует пакет или премиум. [Freelancer.com](https://www.freelancer.com/support/general/restrictions-in-some-countries) и [Freelancehunt](https://freelancehunt.com/blog/kieis-vid-freelancehunt-iak-komunikatsiyi-vriatuvali-frilans-pid-chas-viini/) ограничивают работу из России.
 
 Начните с закупок, проверьте срок подачи, предмет закупки и допустимый формат решения. Цена всей закупки и сумма отдельной позиции подписаны раздельно. Дату и время программа показывает в виде, полученном от площадки. Если часовой пояс не указан, уточните его в извещении.
 

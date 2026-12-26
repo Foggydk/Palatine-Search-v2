@@ -1,4 +1,5 @@
 """Доставка в Telegram. В общей ветке хранятся только идентификаторы и статусы."""
+import html
 import json
 import os
 import re
@@ -12,11 +13,11 @@ from pathlib import Path
 def message(row):
     lines = ["Palatine Speech · Заказы на обработку речи",
              row["source"] + " · " + row["published"],
-             row["title"][:260], row["evidence"][:550]]
+             html.unescape(row["title"])[:260], row["evidence"][:550]]
     if row.get("org") and row["org"] != "Организация не указана":
         lines.append("Автор или компания — " + row["org"][:150])
     lines.extend(["Можно предложить распознавание речи через Speech API.",
-                  "Отклик — «для всех». Проверьте, открыт ли ещё заказ.", row["url"]])
+                  "Бесплатный отклик · FL.ru · «для всех».", row["url"]])
     return "\n".join(lines)
 
 
@@ -144,6 +145,7 @@ def run(folder, mode, candidates, transport):
     # Только карточки текущего запуска. Повторять можно лишь явно отклонённую попытку.
     state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     ok = True
+    sent = 0
     for row in candidates:
         if not eligible(row, datetime.now(timezone.utc)):
             continue
@@ -154,9 +156,11 @@ def run(folder, mode, candidates, transport):
             print("Telegram", key, "активность не подтверждена, пропускаем")
             continue
         status = deliver(path, key, message(row), transport)
+        sent += status == "sent"
         print("Telegram", key, status)
         if status in ("unknown", "rejected"):
             ok = False
+    print("Telegram: отправлено новых заказов с бесплатным откликом", sent)
     return ok
 
 
@@ -166,7 +170,7 @@ if __name__ == "__main__":
     chat = os.environ.get("TELEGRAM_TEST_CHAT_ID" if mode in ("test", "check") else "TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat:
         raise SystemExit("Не настроены секреты бота или чата")
-    if mode in ("test", "check"):
+    if mode in ("test", "check", "live"):
         check_access(token, chat)
         if mode == "check":
             raise SystemExit(0)
