@@ -1,4 +1,5 @@
 import os
+import json
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -57,6 +58,39 @@ class ScanTest(unittest.TestCase):
         self.assertEqual([x["key"] for x in monitor.freelance_ru_search(run)], ["12"])
         self.assertEqual(len(run["seen"]), 2)
 
+    @patch("monitor.rss")
+    def test_direct_feeds(self, rss):
+        run = dict(today="2026-12-25", since="2026-11-25", notes=set(), seen=set())
+        def item(url, desc):
+            node = order(1, "Интеграция распознавания речи через API")
+            node.find("link").text = url
+            node.find("pubDate").text = "Thu, 24 Dec 2026 10:00:00 +0300"
+            ET.SubElement(node, "description").text = desc
+            return node
+        url = "https://workspace.ru/tenders/voice-"
+        desc = "<b>Бюджет</b>: 500 руб<br/>Крайний срок приема заявок: "
+        rss.return_value = [item(url+"1/", desc+"26.12.2026"), item(url+"2/", desc+"24.12.2026"),
+                            item(url+"3/", desc+"?"), item("https://example.org/tenders/x-4/", desc+"26.12.2026")]
+        rows = list(monitor.direct_rss(run, True))
+        self.assertEqual([(x["key"], x["money"], x["deadline"]) for x in rows], [("1","500 руб","2026-12-26")])
+        link = "https://freelancehunt.com/project/voice/44.html"
+        rss.return_value = [item(link+"?utm_source=rss",""),item(link,"")]
+        self.assertEqual([x["url"] for x in monitor.direct_rss(run, False)], [link])
+
+    @patch("monitor.fetch")
+    def test_active_api_projects(self, fetch):
+        now = datetime.fromisoformat("2026-12-25T10:00:00+03:00")
+        run = dict(now=now, today="2026-12-25", since="2026-11-25", notes=set(), seen=set())
+        row = dict(id=1, title="Voice app", description="Integrate streaming STT via API",
+                   status="active", time_submitted=now.timestamp()-86400, bidperiod=7, seo_url="ai/voice")
+        fetch.return_value = json.dumps({"result":{"projects":[row, dict(row,id=2,status="closed"),
+            dict(row,id=3,bidperiod=1), dict(row,id=4,description="Native speakers for ASR audio evaluation via API"),
+            dict(row,id=5,seo_url="../redirect")]}})
+        self.assertEqual([x["key"] for x in monitor.freelancer_search(run)], ["1"])
+        self.assertEqual(len(run["seen"]), 5)
+
+    @patch("monitor.direct_rss", return_value=[])
+    @patch("monitor.freelancer_search", return_value=[])
     @patch("builtins.print")
     @patch("monitor.freelance_ru_search", return_value=[])
     @patch.dict(os.environ, FL_MAIL_USER="test", FL_MAIL_PASSWORD="dummy")

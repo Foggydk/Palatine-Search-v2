@@ -31,6 +31,9 @@ JOBS = "Вакансии · Хабр Карьера"
 PROJECTS = "Заказы · FL.ru"
 FREELANCE = "Заказы · Freelance.ru"
 ISSUES = "Запросы функций · GitHub"
+WORKSPACE = "Тендеры · Workspace"
+HUNT = "Заказы · Freelancehunt"
+INTERNATIONAL = "Заказы · Freelancer.com"
 SPEECH = re.compile(r"речев\w*\s+аналитик|транскри[пб]\w*|распознаван\w*\s+(?:русской\s+)?речи|расшифров\w*\s+(?:аудио|звонк|встреч|запис)|\bASR\b|speech.to.text|transcri(?:pt|b)", re.I)
 ACTION = re.compile(r"разрабат|разработ|настраив|улучша|дообуч|внедр|интегр|создава|пилот|тестир|оптимиз", re.I)
 DEMAND = re.compile(r"нуж[ен]|требуется|необходим|ищем|ищу|сделать|настроить|разработать|подключить|реализовать|внедрить", re.I)
@@ -338,6 +341,103 @@ def freelance_ru_search(run):
     run["notes"].add(f"Первая страница. Пропущено премиум-заданий {premium}, нечитаемых карточек {broken}")
 
 
+DIRECT_SPEECH = re.compile(
+    r"распознаван\w*\s+(?:\w+\s+){0,2}речи|речев\w+ аналитик|розпізнаван\w+ (?:мовлення|мови)"
+    r"|транскри[пб]\w*|расшифров\w* (?:аудио|звонк|встреч|запис)|speech[ -]to[ -]text"
+    r"|speech recognition|voice transcription|audio transcription|\b(?:STT|ASR|Deepgram|Whisper)\b", re.I)
+DIRECT_TECH = re.compile(
+    r"\b(?:api|sdk|backend|pipeline|integration|integrate|implement|websocket|real.time|streaming|chatbot)\b"
+    r"|интеграц|інтеграц|интегрир|внедр|автоматич|автоматиз|підключ|подключ|разработ|розроб|бот\b", re.I)
+DIRECT_MANUAL = re.compile(
+    r"manual transcription|human transcrib|native speakers?|record (?:your|yourself)|sentence recording"
+    r"|audio evaluation|without ai|no ai\b|вручну\b|без ші\b", re.I)
+
+
+def direct_match(text):
+    if PAID.search(text) or MANUAL.search(text) or DIRECT_MANUAL.search(text):
+        return None
+    for match in DIRECT_SPEECH.finditer(text):
+        if DIRECT_TECH.search(text[max(0, match.start()-220):match.end()+220]):
+            return snippet(text[max(0, match.start()-85):], DIRECT_SPEECH)
+    if order_grade(text) and AUTOMATION.search(text):
+        return snippet(text, VOICE_TASK if VOICE_TASK.search(text) else TO_TEXT)
+
+
+def direct_rss(run, workspace):
+    host, feed, pattern = (
+        ("workspace.ru", "/tenders/rss/", r"/tenders/[\w-]+-(\d+)/?")
+        if workspace else ("freelancehunt.com", "/projects.rss", r"/project/[^/]+/(\d+)\.html"))
+    items = rss("https://" + host + feed)
+    run["notes"].add(f"Открытая RSS-лента · {len(items)} публикаций. Условия отклика не проверены.")
+    for item in items:
+        link = urlsplit((item.findtext("link") or "").strip())
+        match = re.fullmatch(pattern, link.path)
+        if link.scheme != "https" or link.netloc != host or not match:
+            run["notes"].add("Пропущены ссылки неизвестного формата.")
+            continue
+        key = match[1]
+        if key in run["seen"]:
+            continue
+        run["seen"].add(key)
+        title = " ".join(excerpts(item.findtext("title")))
+        lines = excerpts(item.findtext("description"))
+        fields = {}
+        if workspace:
+            for line in lines:
+                label, sep, value = line.partition(":")
+                if sep and label.strip() == "Описание проекта":
+                    break
+                if sep:
+                    fields.setdefault(label.strip(), value.strip())
+        try:
+            def date_field(label):
+                return datetime.strptime(fields[label], "%d.%m.%Y").date().isoformat()
+            day = (date_field("Дата публикации") if "Дата публикации" in fields else
+                   parsedate_to_datetime(item.findtext("pubDate") or "").astimezone(MSK).date().isoformat())
+            due = date_field("Крайний срок приема заявок") if workspace else ""
+        except (ValueError, KeyError, TypeError, OverflowError):
+            run["notes"].add("Пропущены публикации без корректной даты или срока.")
+            continue
+        if not title or not run["since"] <= day <= run["today"] or expired(due, run):
+            continue
+        evidence = direct_match(" ".join([title, *lines]))
+        if evidence:
+            yield signal(key, fields.get("Организатор"), title, "https://" + host + link.path,
+                         day, evidence, "Нужна проверка",
+                         "Проверить приём заявок, стоимость отклика и возможность подключить Speech API.",
+                         fields.get("Бюджет", ""), due)
+
+
+def freelancer_search(run):
+    run["notes"].add("Открытый API · до 50 активных заказов на запрос. Условия отклика не проверены.")
+    for query in ("Deepgram", "Whisper", "STT", "ASR"):
+        data = json.loads(fetch("https://www.freelancer.com/api/projects/0.1/projects/active/",
+                                {"query": query, "limit": 50, "full_description": "true"}))
+        for project in data["result"]["projects"]:
+            key = str(project.get("id"))
+            if not key.isdigit() or key in run["seen"]:
+                continue
+            run["seen"].add(key)
+            path = project.get("seo_url") or ""
+            if (project.get("status") != "active" or project.get("deleted")
+                    or not re.fullmatch(r"[\w-]+/[\w-]+", path)):
+                continue
+            try:
+                stamp = datetime.fromtimestamp(project["time_submitted"], MSK)
+                due = (stamp + timedelta(days=int(project["bidperiod"]))).isoformat() if project.get("bidperiod") else ""
+            except (TypeError, KeyError, ValueError, OverflowError, OSError):
+                run["notes"].add("Пропущены заказы с некорректной датой.")
+                continue
+            if not run["since"] <= stamp.date().isoformat() <= run["today"] or expired(due, run):
+                continue
+            title = project.get("title") or ""
+            evidence = direct_match(" ".join(excerpts(title + " " + (project.get("description") or ""))))
+            if title and evidence:
+                yield signal(key, None, title, "https://www.freelancer.com/projects/" + path,
+                             stamp.isoformat(), evidence, "Нужна проверка",
+                             "Проверить язык речи, условия участия и готовность заказчика сменить поставщика API.")
+
+
 def issue_search(run):
     query = "is:issue is:open repo:chatwoot/chatwoot repo:zammad/zammad repo:RocketChat/Rocket.Chat transcription in:title updated:>=" + run["github_since"]
     data = json.loads(fetch("https://api.github.com/search/issues", {"q":query,"per_page":50,"sort":"updated"}))
@@ -410,7 +510,10 @@ def scan(folder, candidates=None):
     with closing(sqlite3.connect(folder/"history.sqlite", timeout=60)) as db:
         db.execute("CREATE TABLE IF NOT EXISTS signals(source TEXT, key TEXT, first TEXT, last TEXT, data TEXT, PRIMARY KEY(source,key))")
         stats, rows = [], []
-        for source, fetcher in [(TENDERS,tender_search),(JOBS,job_search),(PROJECTS,freelance_search),(ISSUES,issue_search),(FREELANCE,freelance_ru_search)]:
+        for source, fetcher in [(TENDERS,tender_search),(JOBS,job_search),(PROJECTS,freelance_search),
+                                (ISSUES,issue_search),(FREELANCE,freelance_ru_search),
+                                (WORKSPACE, lambda run: direct_rss(run, True)),
+                                (HUNT, lambda run: direct_rss(run, False)), (INTERNATIONAL, freelancer_search)]:
             run=dict(now=now,today=now.date().isoformat(),since=(now.date()-timedelta(days=30)).isoformat(),
                      github_since=(now.date()-timedelta(days=90)).isoformat(),notes=set(),seen=set())
             found = {}
