@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import telegram_delivery as tg
+import digest_rules as digest
 
 
 def local_save(path, state):
@@ -21,21 +22,18 @@ class DeliveryTest(unittest.TestCase):
         self.row = dict(source="Заказы · FL.ru", title="Интеграция ASR в CRM (для всех)",
                         evidence="Нужно распознавание звонков", assessment="Запрос исполнителя",
                         published=datetime.now(timezone.utc).isoformat(),
-                        url="https://www.fl.ru/projects/101/", new=True)
+                        url="https://www.fl.ru/projects/101/", key="101", first=datetime.now(timezone.utc).isoformat(), new=True)
 
     def test_test_chat_separate_from_live_and_no_archive(self):
-        original = tg.deliver
-        def local(*args):
-            return original(*args, save=local_save)
         send = Mock(return_value="sent")
-        with patch.object(tg, "deliver", local), patch.object(tg, "still_open", return_value=True):
-            self.assertTrue(tg.run(self.folder, "test", [], send))
-            self.assertTrue(tg.run(self.folder, "test", [], send))
+        with patch.object(tg, "fl_access", return_value="free"):
+            self.assertTrue(tg.run(self.folder, "test", [], send, save=local_save))
+            self.assertTrue(tg.run(self.folder, "test", [], send, save=local_save))
             self.assertEqual(send.call_count, 1)
             self.assertIn("ТЕСТ", send.call_args.args[0])
-            self.assertTrue(tg.run(self.folder, "live", [dict(self.row, new=False)], send))
+            self.assertTrue(tg.run(self.folder, "live", [dict(self.row, new=False)], send, save=local_save))
             self.assertEqual(send.call_count, 1)
-            self.assertTrue(tg.run(self.folder, "live", [self.row, self.row], send))
+            self.assertTrue(tg.run(self.folder, "live", [self.row, self.row], send, save=local_save))
             self.assertEqual(send.call_count, 2)
             self.assertIn(self.row["url"], send.call_args.args[0])
             self.assertNotIn(self.row["title"], self.path.read_text())
@@ -98,36 +96,31 @@ class DeliveryTest(unittest.TestCase):
 
     def test_invalid_or_future_dates_do_not_abort_a_live_batch(self):
         send = Mock(return_value="sent")
-        original = tg.deliver
-        def local(*args):
-            return original(*args, save=local_save)
         future = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
-        with patch.object(tg, "deliver", local), patch.object(tg, "still_open", return_value=True) as page:
+        with patch.object(tg, "fl_access", return_value="free") as page:
             rows = [dict(self.row, published=x) for x in ("нет даты", None, future, "2026-99-99", 123)]
             rows.extend([dict(self.row, url=None), dict(self.row, title=None), {}, None, self.row])
-            self.assertTrue(tg.run(self.folder, "live", rows, send))
+            self.assertTrue(tg.run(self.folder, "live", rows, send, save=local_save))
         page.assert_called_once_with(self.row["url"], self.row["title"])
         send.assert_called_once()
 
     def test_live_delivery_uses_page_gate_and_keeps_history(self):
         send = Mock(return_value="sent")
-        original = tg.deliver
-        def local(*args):
-            return original(*args, save=local_save)
         page = ('<head><link rel="canonical" href="https://www.fl.ru/projects/101/example.html"></head>'
                 '<h1 id="prj_name_101">Интеграция ASR в CRM</h1>'
                 '<div id="project_info_101">'
                 '<a id="reply_offer" href="/account/registration/?providerType=1">Откликнуться</a></div>')
-        with patch.object(tg, "deliver", local), patch("monitor.fetch") as fetch:
-            fetch.return_value = page.replace("CRM</h1>", "CRM (для всех)</h1>").encode()
-            self.assertTrue(tg.run(self.folder, "live", [self.row], send))
+        with patch("monitor.fetch") as fetch:
+            fetch.return_value = page.replace("reply_offer", "wrong").encode()
+            self.assertTrue(tg.run(self.folder, "live", [self.row], send, save=local_save))
             send.assert_not_called()
             self.assertFalse(self.path.exists())
             fetch.return_value = page.encode()
-            self.assertTrue(tg.run(self.folder, "live", [self.row], send))
-            self.assertTrue(tg.run(self.folder, "live", [self.row], send))
+            self.assertTrue(tg.run(self.folder, "live", [self.row], send, save=local_save))
+            self.assertTrue(tg.run(self.folder, "live", [self.row], send, save=local_save))
             send.assert_called_once()
-            self.assertEqual(json.loads(self.path.read_text())["fl-101"], {"status": "sent", "attempts": 1})
+            entry = next(iter(json.loads(self.path.read_text()).values()))
+            self.assertEqual((entry["status"], entry["attempts"], len(entry["members"])), ("sent", 1, 1))
 
     def test_only_recent_verified_orders(self):
         now = datetime.now(timezone.utc)

@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 
+import digest_rules as digest
+
 
 def message(row):
     lines = ["Palatine Speech · Заказы на обработку речи",
@@ -192,11 +194,11 @@ class ProjectPage(HTMLParser):
                 break
 
 
-def still_open(url, rss_title):
+def fl_access(url, rss_title):
     from monitor import fetch, plain
     match = PROJECT_URL.fullmatch(url)
-    if not match or not FREE_MARK.search(rss_title):
-        return False
+    if not match or not isinstance(rss_title, str):
+        return None
     try:
         page = fetch(url).decode("utf-8")
         page = re.sub(r"<!--.*?-->|<(script|style)\b.*?</\1>", " ", page, flags=re.I | re.S)
@@ -206,54 +208,83 @@ def still_open(url, rss_title):
         canonical = urlsplit(card.canonical or "")
         canonical_path = re.fullmatch(r"/projects/([0-9]{1,12})/(?:[^/]+\.html)?", canonical.path)
         if (canonical.scheme != "https" or canonical.netloc != "www.fl.ru" or not canonical_path
-                or canonical_path[1] != match[1] or not card.has_reply):
-            return False
-        # Убеждаемся, что «для всех» добавлено площадкой в RSS, а не автором в название.
-        if (not card.title or normalize_title("".join(card.title))
-                != normalize_title(FREE_MARK.sub("", rss_title))):
-            return False
+                or canonical_path[1] != match[1] or not card.has_reply or not card.title):
+            return None
+        actual = normalize_title("".join(card.title))
+        without_mark = normalize_title(FREE_MARK.sub("", rss_title))
+        original_title = normalize_title(rss_title)
+        without_budget = normalize_title(digest.TITLE_MARK.sub("", rss_title))
+        if not actual or actual not in (original_title, without_mark, without_budget):
+            return None
+        free = bool(FREE_MARK.search(rss_title) and actual == without_mark and actual != original_title)
     except (OSError, UnicodeError, HTTPException, ValueError):
-        return False
-    return not re.search(r"заказ закрыт|проект закрыт|в архиве|исполнитель выбран|при[её]м откликов заверш[её]н",
-                         plain(page), re.I)
+        return None
+    if re.search(r"заказ закрыт|проект закрыт|в архиве|исполнитель выбран|при[её]м откликов заверш[её]н",
+                 plain(page), re.I):
+        return None
+    return "free" if free else "unconfirmed"
 
 
-def run(folder, mode, candidates, transport):
+def still_open(url, rss_title):
+    return fl_access(url, rss_title) == "free"
+
+
+def run(folder, mode, candidates, transport, *, now=None, save=None):
     path = folder / "delivery.json"
+    save = save or persist
     if mode == "test":
         text = ("ТЕСТ · Palatine Speech · вымышленный заказ\n"
                 "Нужна автоматическая расшифровка звонков в CRM.\n"
                 "Подойдёт Speech API. Условие теста — бесплатный отклик.\n"
                 "https://palatine-search.web.app/")
-        first = deliver(path, "test-v1", text, transport)
+        first = deliver(path, "test-v1", text, transport, save)
         print("Тест Telegram:", first)
         if first not in ("sent", "duplicate"):
             return False
-        second = deliver(path, "test-v1", text, transport)
+        second = deliver(path, "test-v1", text, transport, save)
         print("Повтор:", second)
         return second == "duplicate"
     if mode != "live":
         raise ValueError("Неизвестный режим")
-    # Только карточки текущего запуска. Повторять можно лишь явно отклонённую попытку.
+    fixed_now = now
+    clock = lambda: fixed_now or datetime.now(timezone.utc)
+    now = clock()
     state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    ok = True
-    sent = 0
-    for row in candidates:
-        if not eligible(row, datetime.now(timezone.utc)):
-            continue
-        key = "fl-" + row["url"].split("/")[-2]
-        if row.get("new") is not True and key not in state:
-            continue
-        if not still_open(row["url"], row["title"]):
-            print("Telegram", key, "активность не подтверждена, пропускаем")
-            continue
-        status = deliver(path, key, message(row), transport)
-        sent += status == "sent"
-        print("Telegram", key, status)
-        if status in ("unknown", "rejected"):
-            ok = False
-    print("Telegram: отправлено новых заказов с бесплатным откликом", sent)
-    return ok
+    if not isinstance(state, dict):
+        raise ValueError("Некорректная история доставки")
+    window = digest.slot_id(now)
+    new_count = sum(isinstance(row, dict) and row.get("new") is True for row in candidates)
+    if window in state or digest.cooldown(state, now):
+        print("Telegram: окно уже использовано, новых публикаций на сайте", new_count)
+        return True
+    items = digest.choose(candidates, state, now, fl_access)
+    # Запросы к страницам FL.ru занимают время. Повторно проверяем интервал и свежесть
+    # прямо перед резервированием отправки.
+    now = clock()
+    window = digest.slot_id(now)
+    if window in state or digest.cooldown(state, now):
+        print("Telegram: окно уже использовано, новых публикаций на сайте", new_count)
+        return True
+    items = [item for item in items if digest.classify(item.row, now) is not None]
+    text, included = digest.build_digest(items, now)
+    if not included:
+        print("Telegram: новых публикаций", new_count, "сильных сигналов для сводки нет")
+        return True
+    # Резервируем весь пакет до сетевого запроса. При сбое/таймауте не дублируем его.
+    state[window] = {
+        "status": "unknown", "attempts": 1, "reserved_at": now.isoformat(),
+        "members": sorted({item.member for item in included}),
+        "aliases": sorted(set().union(*(item.aliases for item in included))),
+    }
+    save(path, state)
+    result = transport(text)
+    if result in ("sent", "rejected"):
+        state[window]["status"] = result
+    state[window]["finished_at"] = clock().isoformat()
+    save(path, state)
+    print("Telegram: сводка", result, "карточек", len(included),
+          "новых без отправки (на сайте)", max(0, new_count-len(included)))
+    return result == "sent"
 
 
 if __name__ == "__main__":

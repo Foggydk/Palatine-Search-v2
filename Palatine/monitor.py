@@ -36,10 +36,10 @@ HUNT = "Заказы · Freelancehunt"
 INTERNATIONAL = "Заказы · Freelancer.com"
 REPLY_RULES = {
     PROJECTS: "Бесплатный отклик по отметке «для всех». Для Telegram дополнительно проверяем свежесть и доступность заказа.",
-    FREELANCE: "Для отклика нужен пакет или премиум. В Telegram не отправляем.",
-    WORKSPACE: "Самостоятельный отклик требует PRO. Бесплатно только по приглашению. В Telegram не отправляем.",
-    HUNT: "Площадка объявляла об отказе в работе пользователям из РФ. В Telegram не отправляем.",
-    INTERNATIONAL: "Площадка не допускает пользователей и компании из России. В Telegram не отправляем.",
+    FREELANCE: "Для отклика нужен пакет или премиум. В Telegram — только сильный новый сигнал с пометкой стоимости.",
+    WORKSPACE: "Самостоятельный отклик требует PRO. Бесплатно только по приглашению. Проверяем задачу и срок тендера.",
+    HUNT: "Площадка объявляла об отказе в работе пользователям из РФ. В Telegram — только рыночный сигнал, без предложения отклика.",
+    INTERNATIONAL: "Площадка не допускает пользователей и компании из России. В Telegram — только рыночный сигнал, без предложения отклика.",
 }
 SPEECH = re.compile(r"речев\w*\s+аналитик|транскри[пб]\w*|распознаван\w*\s+(?:русской\s+)?речи|расшифров\w*\s+(?:аудио|звонк|встреч|запис)|\bASR\b|speech.to.text|transcri(?:pt|b)", re.I)
 ACTION = re.compile(r"разрабат|разработ|настраив|улучша|дообуч|внедр|интегр|создава|пилот|тестир|оптимиз", re.I)
@@ -104,40 +104,61 @@ def tender_search(run):
         params = dict(q=query, state="all", published_from=run["since"], limit=20)
         for page in range(2):
             data = json.loads(fetch("https://sprosradar.ru/api/tenders", params))
-            if data.get("freshness", {}).get("snapshot_stale"):
+            stale = bool((data.get("freshness") or {}).get("snapshot_stale"))
+            if stale:
                 run["notes"].add("Источник отмечает устаревший срез")
+            broken = 0
             for row in data["results"]:
-                key = str(row["purchase_number"])
-                run["seen"].add(key)
-                state = row["currentness"]["state"]
-                if state not in {"open", "unknown"} or row["currentness"].get("phase") != "invitation":
-                    continue
-                due = row.get("application_deadline") or ""
-                if expired(due, run) or (state == "unknown" and not due):
-                    continue
-                title = row["title"]
-                positions = [(p.get("name") or "", p.get("sum")) for p in (row.get("purchase_objects") or [])]
-                found = next(((s, v) for s,v in positions if SPEECH.search(s)), None)
-                if not found and not SPEECH.search(title):
-                    continue
-                line, amount = found or (title, None)
-                currency = row.get("currency") or ""
-                value = f"Вся закупка: {row['price']} {currency}" if row.get("price") else ""
-                if amount:
-                    value += f". Позиция: {amount} {currency}"
-                step = "Сверить ТЗ с возможностями Speech API и выяснить, нужен ли интегратор."
-                grade = "Явная потребность" if state=="open" else "Уточнить статус процедуры"
-                if "сопровожд" in title.lower():
-                    grade = "Нужна проверка"
-                    step = "Сопровождение действующей системы. Проверить, допускается ли замена компонента."
-                elif re.search("speechkit|роботел", title+" "+line, re.I):
-                    grade = "Нужна проверка"
-                    step = "Указан конкретный продукт. Сверить в ТЗ допустимость аналога и требования к API."
-                elif "аудиобейдж" in title.lower():
-                    grade = "Нужна проверка"
-                    step = "Закупка оборудования. Найти интегратора и уточнить, кто выбирает распознавание речи."
-                yield signal(key,row.get("customer_name"),title,row.get("sprosradar_url") or row["canonical_url"],
-                             iso_day(row.get("source_published_at")),snippet(line,SPEECH),grade,step,value,due)
+                try:
+                    number = row["purchase_number"]
+                    if number is None or not str(number).strip():
+                        raise ValueError("Нет номера закупки")
+                    key = str(number)
+                    run["seen"].add(key)
+                    state = row["currentness"]["state"]
+                    if state not in {"open", "unknown"} or row["currentness"].get("phase") != "invitation":
+                        continue
+                    due = row.get("application_deadline") or ""
+                    valid_due = False
+                    if isinstance(due, str) and due:
+                        try:
+                            datetime.fromisoformat(due.replace("Z", "+00:00"))
+                            valid_due = True
+                        except ValueError:
+                            run["notes"].add("Есть закупки с некорректным сроком")
+                    if valid_due and expired(due, run):
+                        continue
+                    if state == "unknown" and not due:
+                        continue
+                    if not valid_due:
+                        due = ""
+                    title = row["title"]
+                    positions = [(p.get("name") or "", p.get("sum")) for p in (row.get("purchase_objects") or [])]
+                    found = next(((s, v) for s,v in positions if SPEECH.search(s)), None)
+                    if not found and not SPEECH.search(title):
+                        continue
+                    line, amount = found or (title, None)
+                    currency = row.get("currency") or ""
+                    value = f"Вся закупка: {row['price']} {currency}" if row.get("price") else ""
+                    if amount:
+                        value += f". Позиция: {amount} {currency}"
+                    step = "Сверить ТЗ с возможностями Speech API и выяснить, нужен ли интегратор."
+                    grade = "Явная потребность" if state=="open" and valid_due and not stale else "Уточнить статус процедуры"
+                    if "сопровожд" in title.lower():
+                        grade = "Нужна проверка"
+                        step = "Сопровождение действующей системы. Проверить, допускается ли замена компонента."
+                    elif re.search("speechkit|роботел", title+" "+line, re.I):
+                        grade = "Нужна проверка"
+                        step = "Указан конкретный продукт. Сверить в ТЗ допустимость аналога и требования к API."
+                    elif "аудиобейдж" in title.lower():
+                        grade = "Нужна проверка"
+                        step = "Закупка оборудования. Найти интегратора и уточнить, кто выбирает распознавание речи."
+                    yield signal(key,row.get("customer_name"),title,row.get("sprosradar_url") or row["canonical_url"],
+                                 iso_day(row.get("source_published_at")),snippet(line,SPEECH),grade,step,value,due)
+                except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+                    broken += 1
+            if broken:
+                run["notes"].add(f"Пропущено повреждённых записей закупок: {broken}")
             cursor = data.get("next_cursor")
             if not cursor:
                 break
@@ -178,12 +199,20 @@ def job_search(run):
         if len(items)>=25:
             run["notes"].add("Проверена первая страница каждой выдачи")
         for item in items:
-            key, url = item.findtext("guid"), item.findtext("link")
+            try:
+                link = urlsplit(item.findtext("link") or "")
+                vacancy = re.fullmatch(r"/vacancies/([0-9]+)/?", link.path)
+                if link.scheme != "https" or link.netloc != "career.habr.com" or not vacancy:
+                    continue
+                # В штатной RSS guid — тот же числовой ID, что и в URL вакансии.
+                key = (item.findtext("guid") or "").strip() or vacancy[1]
+                url = "https://career.habr.com/vacancies/" + vacancy[1]
+            except ValueError:
+                run["notes"].add("Пропущена вакансия с некорректной ссылкой")
+                continue
             if key in run["seen"]:
                 continue
             run["seen"].add(key)
-            if urlsplit(url).hostname != "career.habr.com":
-                continue
             try:
                 parser = JobParser()
                 parser.feed(fetch(url).decode("utf-8"))
@@ -526,6 +555,10 @@ def scan(folder, candidates=None):
             found = {}
             try:
                 for item in fetcher(run):
+                    key = item.get("key")
+                    if not isinstance(key, str) or not key.strip():
+                        run["notes"].add("Пропущена запись без идентификатора")
+                        continue
                     if source in REPLY_RULES and source != PROJECTS:
                         item["next_step"] = REPLY_RULES[source]
                     found[item["key"]]=item
@@ -541,7 +574,7 @@ def scan(folder, candidates=None):
                     if not added:
                         db.execute("UPDATE signals SET last=?,data=? WHERE source=? AND key=?",(stamp,saved,source,key))
                     item["first"]=db.execute("SELECT first FROM signals WHERE source=? AND key=?",(source,key)).fetchone()[0]
-                    if candidates is not None and source == PROJECTS:
+                    if candidates is not None:
                         candidates.append(dict(item, new=bool(added)))
                     rows.append(item)
             if source in REPLY_RULES:

@@ -71,10 +71,12 @@ jobs:
             git push origin HEAD:refs/heads/palatine-history
           fi
 
-      - name: Уведомить о новых заказах FL.ru
+      - name: Отправить сводку новых речевых сигналов
         if: vars.TELEGRAM_ENABLED == 'true'
         env:
           CANDIDATES: ${{ runner.temp }}/palatine-candidates.json
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python Palatine/telegram_delivery.py live
+        run: |
+          test -s .state/delivery.json || { echo 'Telegram: отсутствует история доставки'; exit 1; }
+          python Palatine/telegram_delivery.py live
