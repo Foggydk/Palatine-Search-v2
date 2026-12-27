@@ -5,11 +5,12 @@
       "url:ce5a533202a927add017baca51311c5e7f85add165468b1308c1e6e1efb9e634"
     ],
     "attempts": 1,
+    "finished_at": "2026-12-27T12:20:11.519096+00:00",
     "members": [
       "hunt:aaace880aa138f2a9ffd25299cfc3ca8df6279ddb57eccc149fbc5084d5029f3"
     ],
     "reserved_at": "2026-12-27T12:20:09.796299+00:00",
-    "status": "unknown"
+    "status": "sent"
   },
   "test-v1": {
     "attempts": 2,
