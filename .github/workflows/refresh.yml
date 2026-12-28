@@ -72,7 +72,8 @@ jobs:
           fi
 
       - name: Отправить сводку новых речевых сигналов
-        if: vars.TELEGRAM_ENABLED == 'true'
+        # Отправка перенесена в Siggnal v5; обновление данных v2 сохраняется.
+        if: ${{ false }}
         env:
           CANDIDATES: ${{ runner.temp }}/palatine-candidates.json
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
